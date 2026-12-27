@@ -779,7 +779,7 @@ settings! {
     check_updates_automatically: bool = true;
     /// Sends the anonymous usage count once a day (docs/usage-count.md,
     /// `matty_update::usage`).
-    usage_count: bool = true;
+    usage_count: bool = false;
     /// The two dates the usage count keeps, and whether the person was
     /// told about it. On this computer.
     usage: matty_update::usage::UsageState, local;
