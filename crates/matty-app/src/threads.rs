@@ -7,8 +7,8 @@ use gpui_icons::LucideIcon;
 use gpui_kit::base::v_flex;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    div, prelude::FluentBuilder as _, px,
+    ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Window, div, prelude::FluentBuilder as _, px,
 };
 
 use crate::channel::ReplySummary;
@@ -29,6 +29,7 @@ use crate::ui::{
     input::{Input, InputEvent, InputState},
     input_group::{InputGroup, InputGroupAddon, InputGroupAddonAlignment, InputGroupButton},
     menu::{MenuItem, MenuState},
+    resizable::{PaneLimits, Resizable},
     spinner::Spinner,
     theme::UiTheme,
     toggle::{Toggle, ToggleSize},
@@ -1998,17 +1999,10 @@ impl Render for ThreadsView {
         }
         self.sync_list(items, window, cx);
         self.request_more(filtered, window, cx);
-        let list = div()
-            .when(self.compact, |list| list.w_full())
-            .when(!self.compact, |list| {
-                list.w(scaled(&theme, metrics::THREADS_LIST_WIDTH))
-            })
-            .flex_shrink_0()
-            .h_full()
-            .flex()
-            .flex_col()
-            .border_r(style::hairline())
-            .border_color(theme.colors.border)
+        let list = v_flex()
+            .debug_selector(|| "threads.list-pane".into())
+            .size_full()
+            .min_w_0()
             .child({
                 let header = self.header(cx);
                 let mut chrome = self.chrome;
@@ -2058,40 +2052,68 @@ impl Render for ThreadsView {
                         .into_any_element()
                 },
             );
+        let content = if self.compact {
+            list.into_any_element()
+        } else {
+            let detail = if show_detail {
+                crate::main_window::cached_pane(&self.detail)
+            } else {
+                // The picker still owns the trailing part of the window
+                // header while no thread is selected.
+                let top = div()
+                    .h(scaled(&theme, metrics::HEADER_HEIGHT))
+                    .border_b(style::hairline())
+                    .border_color(theme.colors.border);
+                v_flex()
+                    .size_full()
+                    .child(crate::chrome::frame(
+                        "threads.pick.header",
+                        detail_chrome,
+                        top,
+                        window,
+                        cx,
+                    ))
+                    .child(div().fill_h().child(self.pick_a_thread(&row_indices, cx)))
+                    .into_any_element()
+            };
+            Resizable::new(
+                "threads.split",
+                t!("threads-resize"),
+                scaled(&theme, crate::settings::get(cx).threads_list_width),
+            )
+            .first(list)
+            .second(
+                div()
+                    .debug_selector(|| "threads.detail-pane".into())
+                    .size_full()
+                    .min_w_0()
+                    .child(detail),
+            )
+            .first_limits(PaneLimits::new(
+                scaled(&theme, metrics::THREADS_LIST_MIN),
+                px(100_000.),
+            ))
+            .second_limits(PaneLimits::new(
+                scaled(&theme, crate::settings::RIGHT_PANE_MIN),
+                px(100_000.),
+            ))
+            .on_resize(cx.listener(|_, width: &Pixels, _, cx| {
+                let width = *width / scaled(UiTheme::read(cx), 1.);
+                crate::settings::change(cx, |s| s.threads_list_width = width);
+                cx.notify();
+            }))
+            .into_any_element()
+        };
         div()
             .size_full()
             .min_w_0()
             .flex()
             .bg(theme.colors.background)
-            .child(list)
+            .child(content)
             .child(crate::pointer_menu::host(
                 &self.row_menu,
                 t!("threads-options"),
             ))
-            .when(!self.compact, |row| {
-                row.child(div().fill_w().h_full().child(if show_detail {
-                    crate::main_window::cached_pane(&self.detail)
-                } else {
-                    // An empty top row over the picker, as the thread's
-                    // header would be, holds the window controls and drags
-                    // the window.
-                    let top = div()
-                        .h(scaled(&theme, metrics::HEADER_HEIGHT))
-                        .border_b(style::hairline())
-                        .border_color(theme.colors.border);
-                    v_flex()
-                        .size_full()
-                        .child(crate::chrome::frame(
-                            "threads.pick.header",
-                            detail_chrome,
-                            top,
-                            window,
-                            cx,
-                        ))
-                        .child(div().fill_h().child(self.pick_a_thread(&row_indices, cx)))
-                        .into_any_element()
-                }))
-            })
     }
 }
 
@@ -2099,6 +2121,51 @@ impl Render for ThreadsView {
 mod tests {
     use super::*;
     use crate::surface::draw;
+
+    #[gpui_kit::test]
+    fn dragging_the_threads_divider_resizes_both_panes(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{Modifiers, MouseButton, point, size};
+
+        cx.update(crate::init_for_tests);
+        let model = crate::preview::threads();
+        let thread = model.threads[0].thread.clone();
+        let (view, cx) = cx.add_window_view(|window, cx| ThreadsView::new(model, "me", window, cx));
+        cx.simulate_resize(size(px(1200.), px(640.)));
+        view.update(cx, |view, cx| {
+            view.select(Some(thread.root.id.clone()), cx);
+            view.set_thread(thread, cx);
+        });
+        draw(cx);
+
+        let list = cx
+            .debug_bounds("threads.list-pane")
+            .expect("the threads list");
+        let detail = cx
+            .debug_bounds("threads.detail-pane")
+            .expect("the selected thread");
+        let divider = cx
+            .debug_bounds("resizable-handle")
+            .expect("the threads divider")
+            .center();
+        cx.simulate_mouse_move(divider, None, Modifiers::none());
+        cx.simulate_mouse_down(divider, MouseButton::Left, Modifiers::none());
+        for offset in [8., 100.] {
+            let at = point(divider.x + px(offset), divider.y);
+            cx.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
+            draw(cx);
+        }
+        cx.simulate_mouse_up(
+            point(divider.x + px(100.), divider.y),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        draw(cx);
+        assert!(cx.debug_bounds("threads.list-pane").unwrap().size.width > list.size.width);
+        assert!(cx.debug_bounds("threads.detail-pane").unwrap().size.width < detail.size.width);
+        // Kept for the next launch.
+        let kept = cx.update(|_, cx| crate::settings::get(cx).threads_list_width);
+        assert!(kept > metrics::THREADS_LIST_WIDTH, "{kept}");
+    }
 
     #[test]
     fn a_thread_is_quiet_after_thirty_days_without_a_reply() {
@@ -2310,13 +2377,15 @@ mod tests {
             ..crate::preview::threads()
         };
         let window =
-            cx.add_window(|window, cx| ThreadsView::new(model(true, false), "me", window, cx));
+            cx.add_window(|window, cx| ThreadsView::new(model(false, false), "me", window, cx));
         let view = window.root(cx).unwrap();
         let events = cx.update(|cx| {
             crate::surface::heard(&view, cx, |event: &ThreadsEvent| {
                 matches!(event, ThreadsEvent::LoadMore).then_some(())
             })
         });
+        // More only once the test listens: the window's first frames ask.
+        cx.update(|cx| view.update(cx, |view, cx| view.set_model(model(true, false), cx)));
         let mut cx = gpui_kit::VisualTestContext::from_window(window.into(), cx);
         for _ in 0..3 {
             draw(&mut cx);
@@ -2391,11 +2460,11 @@ mod tests {
     #[gpui_kit::test]
     fn a_filter_narrows_the_list_and_pages_only_when_asked(cx: &mut gpui_kit::TestAppContext) {
         cx.update(crate::init_for_tests);
-        let model = ThreadsModel {
-            more: true,
+        let model = |more| ThreadsModel {
+            more,
             ..crate::preview::threads()
         };
-        let window = cx.add_window(|window, cx| ThreadsView::new(model, "me", window, cx));
+        let window = cx.add_window(|window, cx| ThreadsView::new(model(false), "me", window, cx));
         let view = window.root(cx).unwrap();
         let events = cx.update(|cx| {
             crate::surface::heard(&view, cx, |event: &ThreadsEvent| {
@@ -2407,7 +2476,8 @@ mod tests {
             view.update(cx, |view, cx| {
                 view.filter.update(cx, |filter, cx| {
                     filter.set_value("nothing matches this", window, cx)
-                })
+                });
+                view.set_model(model(true), cx);
             })
         });
         for _ in 0..3 {
