@@ -1310,6 +1310,8 @@ pub enum PostKind {
     /// A type Matty does not draw yet, such as a plugin's `custom_*`
     /// post: a card that offers to open it in the browser. Holds the type.
     Unsupported(SharedString),
+    /// The Time KTalk plugin posted a meeting room.
+    KTalk(matty_sync::meetings::KTalkMeeting),
 }
 
 /// A `+:name:` or `-:name:` message: as in Mattermost, it adds or takes
@@ -3096,6 +3098,8 @@ pub enum ChannelEvent {
     /// "Search in this channel": the search field, ready with `in:` and
     /// this channel's name.
     SearchHere,
+    /// Ask Time to start a KTalk meeting in this channel.
+    StartKTalkMeeting,
     /// "My messages here": what the user wrote in this channel, newest
     /// first.
     SearchMineHere,
@@ -7811,6 +7815,17 @@ impl ChannelView {
                             }),
                         ))
                     })
+                    .when(
+                        channel.writable() && !channel.loading && self.connected && !self.offline,
+                        |row| {
+                            let label = t!("meeting-start-ktalk");
+                            row.child(style::tipped(
+                                label.clone(),
+                                action("channel.start-ktalk", label, LucideIcon::Video)
+                                    .on_click(sends(ChannelEvent::StartKTalkMeeting, cx)),
+                            ))
+                        },
+                    )
                     .child(style::tipped(
                         t!("chan-actions"),
                         action("channel.more", t!("chan-actions"), LucideIcon::Ellipsis)

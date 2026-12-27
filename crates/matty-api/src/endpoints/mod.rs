@@ -22,6 +22,7 @@ pub(crate) mod browse;
 mod commands;
 pub(crate) mod files;
 mod initial_load;
+mod ktalk;
 pub(crate) mod posts;
 pub(crate) mod push;
 pub(crate) mod system;

@@ -474,6 +474,74 @@ async fn reconnect(sync: &SyncHandle, changes: &Changes) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn time_ktalk_creates_one_server_post_and_opens_its_join_link() {
+    let town = Town::new(1).await;
+    let endpoint = "/plugins/ktalk/api/v1/meetings";
+    Mock::given(method("POST"))
+        .and(path(endpoint))
+        .and(header("authorization", "Bearer token"))
+        .and(header("origin", town.url.as_str()))
+        .and(body_json(json!({
+            "channel_id": "c000",
+            "personal": false,
+            "topic": "",
+            "meeting_id": "",
+        })))
+        .respond_with(
+            ok(json!({"meeting_id": "fixture-room"})).set_delay(Duration::from_millis(250)),
+        )
+        .expect(1)
+        .mount(&town.api)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v4/posts"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&town.api)
+        .await;
+
+    let (sync, changes) = town.launch(&["c000"]).await;
+    for _ in 0..2 {
+        sync.send(Command::Request(matty_sync::Request::StartKTalkMeeting {
+            channel_id: "c000".into(),
+        }));
+    }
+    let asked = async || {
+        town.api
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .any(|request| request.url.path() == endpoint)
+    };
+    assert!(until(asked).await);
+
+    let mut card = post("ktalk-card", "c000", 2000);
+    card.kind = "custom_ktalk".into();
+    card.props = serde_json::from_value(json!({
+        "meeting_link": "https://example.ktalk.ru/fixture-room",
+        "default_meeting_topic": "Fixture meeting",
+        "jwt_meeting": false,
+    }))
+    .unwrap();
+    town.live(card.clone()).await;
+    let meeting = matty_sync::meetings::KTalkMeeting::from_post(&card).unwrap();
+    assert_eq!(meeting.topic(), "Fixture meeting");
+    assert_eq!(
+        meeting.browser_url(0).as_str(),
+        "https://example.ktalk.ru/fixture-room#config.callDisplayName=%22Fixture%20meeting%22",
+    );
+    card.props.insert(
+        "meeting_link".into(),
+        json!("https://ktalk.ru.example/fixture-room"),
+    );
+    assert!(matty_sync::meetings::KTalkMeeting::from_post(&card).is_none());
+
+    town.quit(sync, changes).await;
+    town.api.verify().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn time_password_session_sends_receives_and_recovers_missed_messages() {
     let town = Town::new(1).await;
     Mock::given(method("POST"))

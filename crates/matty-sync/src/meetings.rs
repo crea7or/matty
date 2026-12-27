@@ -3,6 +3,99 @@
 //! matched by host and path shape, so an ordinary link to one of these sites
 //! gets no button.
 
+/// A Time server's KTalk meeting card. The browser URL can contain a room
+/// credential, so the debug view does not print it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct KTalkMeeting {
+    topic: String,
+    room: url::Url,
+    ticket: Option<String>,
+    expires_at: Option<i64>,
+}
+
+impl std::fmt::Debug for KTalkMeeting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KTalkMeeting").finish_non_exhaustive()
+    }
+}
+
+impl KTalkMeeting {
+    /// Reads a dedicated KTalk post. Only a KTalk HTTPS destination may
+    /// receive a credential embedded in the card.
+    pub fn from_post(post: &matty_api::models::Post) -> Option<Self> {
+        if post.kind != "custom_ktalk" {
+            return None;
+        }
+        let field = |name: &str| post.props.get(name).and_then(serde_json::Value::as_str);
+        let room = url::Url::parse(field("meeting_link")?).ok()?;
+        let host = room.host_str()?;
+        if room.scheme() != "https"
+            || !(host == "ktalk.ru" || host.ends_with(".ktalk.ru"))
+            || room.port().is_some()
+            || !room.username().is_empty()
+            || room.password().is_some()
+            || room.path().trim_matches('/').is_empty()
+        {
+            return None;
+        }
+        let ticket = (post
+            .props
+            .get("jwt_meeting")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true))
+        .then(|| {
+            field("meeting_jwt")
+                .filter(|ticket| !ticket.is_empty())
+                .map(str::to_owned)
+        })
+        .flatten();
+        let expires_at = post
+            .props
+            .get("jwt_meeting_valid_until")
+            .and_then(serde_json::Value::as_i64)
+            .filter(|time| *time > 0);
+        let topic = field("meeting_topic")
+            .filter(|topic| !topic.trim().is_empty())
+            .or_else(|| field("default_meeting_topic"))
+            .unwrap_or_default()
+            .to_owned();
+        Some(Self {
+            topic,
+            room,
+            ticket,
+            expires_at,
+        })
+    }
+
+    /// The meeting name supplied by the plugin.
+    pub fn topic(&self) -> &str {
+        &self.topic
+    }
+
+    /// Joins in the browser using the card's unexpired KTalk ticket, when
+    /// present. An expired ticket leaves authentication to the browser.
+    pub fn browser_url(&self, now_unix_seconds: i64) -> url::Url {
+        let mut url = self.room.clone();
+        if let Some(ticket) = self.ticket.as_deref()
+            && self
+                .expires_at
+                .is_none_or(|expiry| now_unix_seconds < expiry)
+            && !url.query_pairs().any(|(key, _)| key == "jwt")
+        {
+            url.query_pairs_mut().append_pair("jwt", ticket);
+        }
+        if url.fragment().is_none()
+            && !self.topic.is_empty()
+            && let Ok(name) = serde_json::to_string(&self.topic)
+        {
+            let mut fragment = url::form_urlencoded::Serializer::new(String::new());
+            fragment.append_pair("config.callDisplayName", &name);
+            url.set_fragment(Some(&fragment.finish().replace('+', "%20")));
+        }
+        url
+    }
+}
+
 /// A meeting service.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Provider {

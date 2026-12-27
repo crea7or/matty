@@ -352,6 +352,8 @@ fn display_post(
     });
     let kind = if is_regular(&post.kind) || ephemeral || burn.is_some() {
         PostKind::Regular
+    } else if let Some(meeting) = matty_sync::meetings::KTalkMeeting::from_post(post) {
+        PostKind::KTalk(meeting)
     } else if is_system(&post.kind) {
         PostKind::System {
             activity: false,

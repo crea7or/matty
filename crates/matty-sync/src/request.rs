@@ -277,6 +277,11 @@ impl GroupChange {
 #[derive(Clone)]
 #[non_exhaustive]
 pub enum Request {
+    /// Create a Time KTalk meeting and let the plugin post its card.
+    StartKTalkMeeting {
+        /// Where the plugin posts the meeting card.
+        channel_id: String,
+    },
     /// Takes the link preview off the user's own sent post, as the
     /// webapp's Remove link preview: the post's `remove_link_preview` prop.
     RemoveLinkPreview {
@@ -930,6 +935,7 @@ impl Request {
             Self::SetPinned { pinned: false, .. } => "unpin message",
             Self::SetReminder { .. } => "set reminder",
             Self::SendTestNotification => "send a test notification",
+            Self::StartKTalkMeeting { .. } => "start KTalk meeting",
             Self::RunPostAction { .. } => "run action",
             Self::SubmitDialog { .. } => "submit dialog",
             Self::SuggestCommands { .. } => "suggest commands",
@@ -1030,7 +1036,8 @@ impl Request {
             | Self::SetTeamIcon { team_id, .. }
             | Self::AddTeamMembers { team_id, .. }
             | Self::InviteByEmail { team_id, .. } => team_id.clone(),
-            Self::JoinChannel { channel_id }
+            Self::StartKTalkMeeting { channel_id }
+            | Self::JoinChannel { channel_id }
             | Self::LeaveChannel { channel_id }
             | Self::ArchiveChannel { channel_id }
             | Self::UnarchiveChannel { channel_id }
@@ -1474,6 +1481,10 @@ impl Request {
                 client
                     .set_post_reminder(user_id, &post_id, target_time)
                     .await?;
+                None
+            }
+            Self::StartKTalkMeeting { channel_id } => {
+                client.start_ktalk_meeting(&channel_id).await?;
                 None
             }
             Self::RunPostAction {

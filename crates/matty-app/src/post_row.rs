@@ -394,38 +394,41 @@ pub(crate) fn post_message<H: PostHost>(
     {
         row = row.footer(gpui_kit::div().muted(&theme).child(reason.clone()));
     }
-    // A meeting link gets a Join button (#1706), opened the way a click
-    // on the link opens it.
-    if status == PostStatus::Sent
-        && post.burn.is_none()
-        && parts.editor.is_none()
-        && let Some((provider, url)) = crate::meetings::in_message(&post.body)
-    {
-        let join_view = view.clone();
-        row = row.child(
-            gpui_kit::div().pt(theme.space(1.)).child(
-                Button::new(element_id::<H>(&id, "join-meeting"))
-                    .variant(ButtonVariant::Outline)
-                    .size(ButtonSize::Sm)
-                    .aria_label(crate::meetings::join_label(provider))
-                    .child(
-                        style::row(&theme, 1.5)
-                            .child(glyph(
-                                LucideIcon::Video,
-                                style::metrics::ICON_SMALL,
-                                theme.colors.foreground,
-                                &theme,
-                            ))
-                            .child(crate::meetings::join_label(provider)),
-                    )
-                    .on_click(move |_, _, cx| {
-                        let url = url.clone();
-                        with(&join_view, cx, |this, cx| this.open_post_link(url, cx))
-                    }),
-            ),
-        );
+    if status == PostStatus::Sent && post.burn.is_none() && parts.editor.is_none() {
+        match &post.kind {
+            PostKind::KTalk(meeting) => {
+                let meeting = meeting.clone();
+                row = row.child(join_button::<H>(
+                    &id,
+                    t!("meeting-join", provider = "KTalk"),
+                    &theme,
+                    move |cx| {
+                        let url = meeting.browser_url(jiff::Timestamp::now().as_second());
+                        crate::browser::open(url.as_str(), cx);
+                    },
+                ));
+            }
+            _ => {
+                if let Some((provider, url)) = crate::meetings::in_message(&post.body) {
+                    let join_view = view.clone();
+                    row = row.child(join_button::<H>(
+                        &id,
+                        crate::meetings::join_label(provider),
+                        &theme,
+                        move |cx| {
+                            with(&join_view, cx, |this, cx| {
+                                this.open_post_link(url.clone(), cx)
+                            })
+                        },
+                    ));
+                }
+            }
+        }
     }
-    if let Some((menus, collapsed)) = parts.embeds.filter(|_| !post.embeds.is_empty()) {
+    if let Some((menus, collapsed)) = parts
+        .embeds
+        .filter(|_| !post.embeds.is_empty() && !matches!(post.kind, PostKind::KTalk(_)))
+    {
         let shown = crate::embeds::shown_embeds(&post.embeds, cx);
         if !shown.is_empty() {
             row = row.child(embeds(
@@ -658,6 +661,31 @@ fn edit_tool(
     .into_any_element()
 }
 
+fn join_button<H: PostHost>(
+    id: &SharedString,
+    label: SharedString,
+    theme: &UiTheme,
+    on_join: impl Fn(&mut App) + 'static,
+) -> gpui_kit::Div {
+    div().pt(theme.space(1.)).child(
+        Button::new(element_id::<H>(id, "join-meeting"))
+            .variant(ButtonVariant::Outline)
+            .size(ButtonSize::Sm)
+            .aria_label(label.clone())
+            .child(
+                style::row(theme, 1.5)
+                    .child(glyph(
+                        LucideIcon::Video,
+                        style::metrics::ICON_SMALL,
+                        theme.colors.foreground,
+                        theme,
+                    ))
+                    .child(label),
+            )
+            .on_click(move |_, _, cx| on_join(cx)),
+    )
+}
+
 /// The post's text, its inline editor, or a card for a type the client
 /// can't draw.
 fn body<H: PostHost>(
@@ -673,6 +701,14 @@ fn body<H: PostHost>(
     }
     if let PostKind::Unsupported(_) = &post.kind {
         return unsupported_card(view, id, density, cx).into_any_element();
+    }
+    if let PostKind::KTalk(meeting) = &post.kind {
+        let title: SharedString = if meeting.topic().trim().is_empty() {
+            t!("meeting-ktalk-title")
+        } else {
+            meeting.topic().to_owned().into()
+        };
+        return div().child(title).into_any_element();
     }
     if post.burn == Some(crate::channel::Burn::Concealed) {
         let (view, reveal) = (view.clone(), id.clone());

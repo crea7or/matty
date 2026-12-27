@@ -934,6 +934,7 @@ pub(crate) struct Engine {
     /// edits of one post (an edit and its Undo) could otherwise reach the
     /// server in either order; each waits for the one before it instead.
     editing: HashMap<String, async_channel::Receiver<()>>,
+    starting_meetings: HashMap<String, async_channel::Receiver<()>>,
     /// Uploads still sending, by the caller's id; aborting one cancels it.
     uploads: HashMap<String, JoinHandle<()>>,
     /// Where images are kept between runs; without it they are fetched
@@ -1017,6 +1018,7 @@ impl Engine {
             deleting: BTreeSet::new(),
             cancelling: BTreeSet::new(),
             editing: HashMap::new(),
+            starting_meetings: HashMap::new(),
             uploads: HashMap::new(),
             media: None,
             touched_media: Vec::new(),
@@ -3255,6 +3257,15 @@ impl Engine {
                 self.editing.retain(|_, done| !done.is_closed());
                 let (done, finished) = async_channel::bounded::<()>(1);
                 (self.editing.insert(post_id.clone(), finished), Some(done))
+            }
+            Write::Asked(Request::StartKTalkMeeting { channel_id }) => {
+                self.starting_meetings.retain(|_, done| !done.is_closed());
+                if self.starting_meetings.contains_key(channel_id) {
+                    return;
+                }
+                let (done, finished) = async_channel::bounded::<()>(1);
+                self.starting_meetings.insert(channel_id.clone(), finished);
+                (None, Some(done))
             }
             _ => (None, None),
         };

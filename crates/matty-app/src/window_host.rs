@@ -1183,6 +1183,9 @@ pub(crate) trait WindowHost: Sized + 'static {
                     });
                 }
             }
+            ChannelEvent::StartKTalkMeeting => self.send_for(&here, |channel_id| {
+                Request::StartKTalkMeeting { channel_id }
+            }),
             ChannelEvent::Unarchive => {
                 self.send_for(&here, |channel_id| Request::UnarchiveChannel { channel_id })
             }
