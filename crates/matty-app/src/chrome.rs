@@ -51,12 +51,12 @@ pub struct PaneChrome {
     /// and server: mentions as a pill on the toggle, else a dot for unread.
     pub hidden_mentions: usize,
     pub hidden_unread: bool,
-    /// What the right pane shows, for the pressed state of the Mentions
-    /// and Saved buttons that end a leading header and of the channel
-    /// header's Pinned and Info buttons.
+    /// What the right pane shows, for the active destination controls.
     pub panel: Option<Panel>,
-    /// This header owns the window's Mentions and Saved buttons.
+    /// This header owns the window's destination controls and downloads.
     pub destinations: bool,
+    /// A conversation header provides Mentions and Saved in its menu.
+    pub conversation_actions: bool,
 }
 
 /// A panel the leading header's buttons open beside a place
@@ -599,10 +599,9 @@ fn frame_inner(
             navigation(chrome, cx)
         })
     });
-    // Keep the destinations at the window edge, outside Expand and Close,
-    // at every width: a narrow header truncates its title first (#2162).
-    // A phone keeps them in the channel's menu.
-    let panels = if compact && gpui_kit::is_mobile() {
+    // A conversation keeps destinations in its menu. Other desktop
+    // views keep the destinations at the window edge.
+    let panels = if chrome.conversation_actions || (compact && gpui_kit::is_mobile()) {
         chrome.destinations.then(|| downloads(cx)).flatten()
     } else {
         let separated = !compact && !stacked && matches!(id, "channel.header" | "pane.header");
