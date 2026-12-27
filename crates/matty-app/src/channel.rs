@@ -3090,8 +3090,7 @@ pub enum ChannelEvent {
     OpenFiles,
     /// The user changed the channel's bookmarks (#226).
     Bookmark(crate::bookmarks::BookmarkAsk),
-    /// The user asked for the channel info pane (header info button or the
-    /// members count).
+    /// The user asked to open the channel info pane.
     OpenInfo,
     /// "Search in this channel": the search field, ready with `in:` and
     /// this channel's name.
@@ -7486,14 +7485,6 @@ impl ChannelView {
             || (self.chrome.leading && self.chrome.sidebar_hidden && self.chrome.stacked)
     }
 
-    /// Whether the header has room for its members, pinned and files
-    /// buttons. They stay past the compact width, the name truncating
-    /// first, and fold into the channel actions only when the header is too
-    /// narrow to keep some of the name beside them.
-    fn header_counts_shown(&self, theme: &UiTheme) -> bool {
-        !matches!(self.list_width.get(), width if width > 0. && width < f32::from(scaled(theme, 440.)))
-    }
-
     // Build the overflow only when requested. Channel settings and favorites
     // already live under the channel title on every layout.
     fn channel_actions(
@@ -7512,9 +7503,9 @@ impl ChannelView {
         };
         let mut items = vec![
             emit(
-                "channel.members",
-                t!("chan-members-count", count = model.members),
-                LucideIcon::Users,
+                "channel.info",
+                t!("chan-info"),
+                LucideIcon::Info,
                 ChannelEvent::OpenInfo,
             ),
             emit(
@@ -7587,19 +7578,33 @@ impl ChannelView {
                     .icon(glyph)
                     .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
             };
-        if compact && self.chrome.destinations && gpui_kit::is_mobile() {
+        if self.chrome.conversation_actions
+            || (compact && self.chrome.destinations && gpui_kit::is_mobile())
+        {
+            let selected = self.chrome.panel;
+            let destination = |id, label, glyph, panel, action: Box<dyn gpui_kit::Action>| {
+                let open = selected == Some(panel);
+                let action: Box<dyn gpui_kit::Action> = if open {
+                    Box::new(actions::CloseRightPane)
+                } else {
+                    action
+                };
+                command(id, label, glyph, action).checked(open)
+            };
             items.extend([
                 MenuItem::separator(),
-                command(
+                destination(
                     "chrome.mentions",
                     t!("keymap-recent-mentions"),
                     LucideIcon::AtSign,
+                    crate::chrome::Panel::Mentions,
                     Box::new(actions::RecentMentions),
                 ),
-                command(
+                destination(
                     "chrome.saved",
                     t!("keymap-saved-messages"),
                     LucideIcon::Bookmark,
+                    crate::chrome::Panel::Saved,
                     Box::new(actions::SavedMessages),
                 ),
             ]);
@@ -7665,90 +7670,13 @@ impl ChannelView {
             }
             _ => (None, None),
         };
-        // A button whose pane is open shows pressed, as in Mattermost.
-        let open = self.chrome.panel;
-        // Members, pinned and files beside the name, as in Mattermost: each
-        // opens its panel and shows pressed while it is open.
+        // Keep the guest warning visible when the topic collapses.
         let direct = matches!(channel.kind, ChannelKind::Direct { .. });
-        let count = |id: &'static str,
-                     (label, tip): (SharedString, SharedString),
-                     icon: LucideIcon,
-                     count: Option<usize>,
-                     panel: crate::chrome::Panel,
-                     event: ChannelEvent| {
-            let pressed = open == Some(panel);
-            let (color, toggled) = if pressed {
-                let color = theme.colors.accent_foreground;
-                (color, gpui_kit::Toggled::True)
-            } else {
-                (muted, gpui_kit::Toggled::False)
-            };
-            let button_theme = theme.clone();
-            let button = Button::new(id)
-                .aria_label(label)
-                // Pressed for assistive technology too.
-                .style_with(move |button| {
-                    let (variant, size) = (ButtonVariant::Ghost, ButtonSize::Sm);
-                    style_button(button, false, variant, size, &button_theme).aria_toggled(toggled)
-                })
-                .px(theme.space(1.))
-                .gap(theme.space(1.))
-                .text(style::META, color, &theme)
-                .when(pressed, |button| button.bg(theme.colors.accent))
-                .child(glyph(icon, metrics::ICON_SMALL, color, &theme))
-                .children(count.map(|count| count.to_string()))
-                .on_click(sends(event, cx));
-            style::tipped(tip, button)
-        };
-        let counts = self.header_counts_shown(&theme).then(|| {
-            let members = (!direct).then(|| {
-                let label = t!("chan-members-count", count = channel.members);
-                let tip = actions::tooltip_text(&label, "Channel info");
-                count(
-                    "channel.header.members",
-                    (label, tip),
-                    LucideIcon::Users,
-                    Some(channel.members),
-                    crate::chrome::Panel::Info,
-                    ChannelEvent::OpenInfo,
-                )
-            });
-            let pins = (channel.pinned > 0).then_some(channel.pinned);
-            let label = match pins {
-                Some(pinned) => t!("chan-pinned-count", count = pinned),
-                None => t!("chan-pinned-tip"),
-            };
-            let pinned = count(
-                "channel.header.pinned",
-                (label, t!("chan-pinned-tip")),
-                LucideIcon::Pin,
-                pins,
-                crate::chrome::Panel::Pinned,
-                ChannelEvent::OpenPinned,
-            );
-            let files = count(
-                "channel.header.files",
-                (t!("chan-files-tip"), t!("chan-files-tip")),
-                LucideIcon::FileText,
-                None,
-                crate::chrome::Panel::Files,
-                ChannelEvent::OpenFiles,
-            );
-            members.into_iter().chain([pinned, files])
-        });
-        // Keep the guest warning in the fixed controls even when the topic
-        // collapses. The tooltip and accessible name retain the total.
         let guests = (!gpui_kit::is_mobile() && channel.guests > 0 && !direct).then(|| {
-            let total = t!("chan-members-count", count = channel.members);
-            let guests = t!("chan-guest-count", count = channel.guests);
-            Button::new("channel.guests")
-                .variant(ButtonVariant::Ghost)
-                .size(ButtonSize::Sm)
-                .aria_label(format!("{total}, {guests}"))
+            div()
                 .px(theme.space(1.))
                 .text(style::META, muted, &theme)
-                .child(guests)
-                .on_click(sends(ChannelEvent::OpenInfo, cx))
+                .child(t!("chan-guest-count", count = channel.guests))
         });
         h_flex()
             .flex_shrink_0()
@@ -7847,7 +7775,6 @@ impl ChannelView {
                                 )),
                         ))
                     })
-                    .children(counts.into_iter().flatten())
                     .when(!compact, |row| {
                         row.children(
                             channel
@@ -7881,21 +7808,6 @@ impl ChannelView {
                             .on_click(|_, window, cx| {
                                 window.dispatch_action(Box::new(actions::FocusOtherPane), cx)
                             }),
-                        ))
-                    })
-                    .when(!compact, |row| {
-                        row.child(style::tipped(
-                            actions::tooltip_text(&t!("chan-info"), "Channel info"),
-                            if open == Some(crate::chrome::Panel::Info) {
-                                let color = theme.colors.accent_foreground;
-                                ghost_icon("channel.info", t!("chan-info"))
-                                    .bg(theme.colors.accent)
-                                    .text_color(color)
-                                    .child(glyph(LucideIcon::Info, metrics::ICON, color, &theme))
-                            } else {
-                                action("channel.info", t!("chan-info"), LucideIcon::Info)
-                            }
-                            .on_click(sends(ChannelEvent::OpenInfo, cx)),
                         ))
                     })
                     .child(style::tipped(

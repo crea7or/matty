@@ -946,8 +946,9 @@ impl MainWindow {
         use crate::chrome::{PaneChrome, Panel};
         let full = self.threads_open || self.drafts_open;
         let right = layout.docked;
-        // The Mentions, Saved, Pinned and Info buttons show pressed while
-        // their pane is open beside the place, drawer or docked.
+        let conversation_actions =
+            !full && !self.right_pane_expanded() && self.channel.read(cx).model().is_some();
+        // The current destination can be closed from the same control.
         let panel = if self.right_pane_open && !full {
             match self.right_pane.read(cx).content() {
                 Some(RightPaneContent::Mentions(_)) => Some(Panel::Mentions),
@@ -969,6 +970,7 @@ impl MainWindow {
                 || self.threads_open,
             folded_split: self.shown_split().is_some() && !layout.split,
             destinations: !self.threads_open,
+            conversation_actions,
             back: self.history_at > 0,
             forward: self.history_at + 1 < self.history.len(),
             sidebar_hidden: !self.sidebar_shown() || layout.sidebar_drawer,
@@ -995,7 +997,13 @@ impl MainWindow {
             ..chrome
         };
         let split = self.shown_split().cloned();
-        let (mut main, mut second, mut pane) = (nav, plain, plain);
+        let mut main = nav;
+        let mut second = PaneChrome {
+            conversation_actions,
+            panel,
+            ..plain
+        };
+        let mut pane = plain;
         if self.right_pane_expanded() {
             // Alone in the channel's place, the pane is the whole top row.
             // Its header stays under the controls' row, so Collapse is
@@ -1009,17 +1017,16 @@ impl MainWindow {
                 main.destinations = false;
                 pane = ends(PaneChrome {
                     destinations: true,
+                    conversation_actions,
                     controls_row: true,
                     panel,
                     ..pane
                 });
             } else if layout.split {
-                // The window's Mentions and Saved stay at its trailing
-                // edge, in the second pane's header (#2162).
+                // Downloads stay at the trailing edge of the window.
                 main.destinations = false;
                 second = ends(PaneChrome {
                     destinations: nav.destinations,
-                    panel,
                     ..second
                 });
             } else {

@@ -73,7 +73,7 @@ help-mentions =
 
     ## Your own mentions
 
-    Recent mentions, the `@` button at the top right, lists the messages that mention you. Settings › Notifications adds your own words that count as mentions.
+    Recent mentions in the conversation's `⋯` menu lists the messages that mention you. Settings › Notifications adds your own words that count as mentions.
 
 help-files =
     ## Attaching files
