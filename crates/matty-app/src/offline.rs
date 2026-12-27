@@ -20,6 +20,7 @@ use crate::ui::toast::Notice;
 pub fn refusal(action: &str) -> Option<SharedString> {
     Some(match action {
         "move the thread" => t!("offline-move-thread"),
+        "start KTalk meeting" => t!("meeting-ktalk-start-offline"),
         "report the message" => t!("offline-report-message"),
         "reveal the message" => t!("offline-reveal-message"),
         "jump to a date" => t!("offline-jump-to-date"),
@@ -102,6 +103,7 @@ pub fn notice(action: &str) -> Option<(SharedString, SharedString)> {
 /// `reason`, a sentence from sync. `None` for one the user did not ask for.
 pub fn refused(action: &str, reason: &str) -> Option<SharedString> {
     Some(match action {
+        "start KTalk meeting" => t!("meeting-ktalk-start-failed", error = reason),
         "create a group" => t!("group-create-failed", error = reason),
         "change a group" => t!("group-change-failed", error = reason),
         "join team" => t!("teams-join-failed", error = reason),

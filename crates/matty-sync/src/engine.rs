@@ -910,6 +910,8 @@ pub(crate) struct Engine {
     /// done, instead of "You're offline".
     demo: bool,
     time_threads: bool,
+    /// Only the newest plugin query can update the active session.
+    ktalk_check: u64,
     /// Sidebars go out with their direct messages' newest posts.
     previews: bool,
     loaded: mpsc::UnboundedSender<Loaded>,
@@ -1009,6 +1011,7 @@ impl Engine {
             session: None,
             demo: false,
             time_threads: false,
+            ktalk_check: 0,
             previews: false,
             loaded,
             loaded_inbox: Some(loaded_inbox),
@@ -1058,6 +1061,10 @@ impl Engine {
     fn apply_time_capabilities(&self, capabilities: &mut ServerCapabilities) {
         if self.time_threads {
             capabilities.collapsed_threads = CollapsedThreads::AlwaysOn;
+            capabilities.ktalk_available = self
+                .capabilities
+                .as_ref()
+                .is_some_and(|current| current.ktalk_available);
         }
     }
 
@@ -1249,6 +1256,10 @@ impl Engine {
                     dirty.unreads = true;
                     dirty.channels.extend(self.open_channels.iter().cloned());
                     dirty.connection(Connection::Loading);
+                    self.ktalk_check += 1;
+                    if let Some(capabilities) = self.capabilities.as_mut() {
+                        capabilities.ktalk_available = false;
+                    }
                     let load = matty_api::rt::spawn(load::run(client.clone(), self.loaded.clone()));
                     // Events from now on queue behind the load's results.
                     let (socket, mut signals) = WsClient::connect(client.clone());
@@ -3417,6 +3428,9 @@ impl Engine {
             return Ok(());
         }
         let mut fetches = Vec::new();
+        let plugins_changed = events.iter().any(|event| {
+            matches!(event, WsEvent::Unknown(raw) if matches!(raw.event.as_str(), "plugin_enabled" | "plugin_disabled"))
+        });
         // A fetched muted post that changed is the store's to tell now.
         for event in &events {
             if let WsEvent::PostEdited(post) | WsEvent::PostDeleted(post) = event {
@@ -3453,6 +3467,9 @@ impl Engine {
             events::apply(&tx, event, self.me.as_deref(), dirty, &mut fetches)?;
         }
         tx.commit()?;
+        if plugins_changed {
+            self.check_ktalk();
+        }
         fetches.dedup();
         for what in fetches {
             self.fetch(what);
@@ -3589,6 +3606,35 @@ impl Engine {
             channels.extend(root.map(|root| root.channel_id));
         }
         Ok(channels)
+    }
+
+    /// Checks the active plugin list without holding up an account load.
+    fn check_ktalk(&mut self) {
+        if !self.time_threads {
+            return;
+        }
+        let Some(session) = self.session.as_ref().filter(|session| session.online) else {
+            return;
+        };
+        self.ktalk_check += 1;
+        let check = self.ktalk_check;
+        let client = session.client.clone();
+        let loaded = self.loaded.clone();
+        matty_api::rt::spawn(async move {
+            let available = client.ktalk_available().await.unwrap_or(false);
+            let _ = loaded.send(Loaded::KTalkAvailability { check, available });
+        });
+    }
+
+    fn set_ktalk_available(&mut self, available: bool, dirty: &mut Dirty) {
+        if let Some(capabilities) = self.capabilities.as_mut()
+            && capabilities.ktalk_available != available
+        {
+            capabilities.ktalk_available = available;
+            dirty
+                .direct
+                .push(ChangeSet::Config(Arc::new(capabilities.clone())));
+        }
     }
 
     /// Runs a fetch an event asked for, when connected. Without a session
@@ -3767,6 +3813,7 @@ impl Engine {
                 dirty.modes(crt, &capabilities, &preferences);
                 self.me = Some(me.id.clone());
                 self.capabilities = Some((*capabilities).clone());
+                self.check_ktalk();
                 // The window reads the user's own notification preferences
                 // (mention keywords) from here.
                 dirty.direct.push(ChangeSet::Me(Arc::from(me)));
@@ -4379,7 +4426,13 @@ impl Engine {
                 tx.commit()?;
                 dirty.teams.insert(team_id);
             }
+            Loaded::KTalkAvailability { check, available } => {
+                if check == self.ktalk_check && self.session.as_ref().is_some_and(|s| s.online) {
+                    self.set_ktalk_available(available, dirty);
+                }
+            }
             Loaded::Capabilities(mut capabilities) => {
+                self.check_ktalk();
                 self.apply_time_capabilities(&mut capabilities);
                 let preferences = all_preferences(self.store.conn())?;
                 let crt = collapsed_threads(capabilities.collapsed_threads, &preferences);
@@ -4429,6 +4482,14 @@ impl Engine {
                             session.client.fresh_connections();
                         }
                     }
+                    if missed
+                        && self
+                            .session
+                            .as_ref()
+                            .is_some_and(|s| s.was_connected || !s.user_id.is_empty())
+                    {
+                        self.check_ktalk();
+                    }
                     if missed && let Some(session) = &mut self.session {
                         session.catch_ups.missed();
                         if session.was_connected {
@@ -4441,6 +4502,7 @@ impl Engine {
                         }
                     }
                     if !online {
+                        self.set_ktalk_available(false, dirty);
                         // Faults on either side of a restart don't add up.
                         self.server_faults.clear();
                         // The catch-up after a lost connection answers again.
@@ -4783,6 +4845,9 @@ impl Engine {
                 target,
                 error,
             } => {
+                if action == "start KTalk meeting" {
+                    self.check_ktalk();
+                }
                 if action == "delete scheduled message" {
                     self.cancelling.remove(&target);
                 }

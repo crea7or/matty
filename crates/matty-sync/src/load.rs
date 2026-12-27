@@ -211,6 +211,8 @@ pub(crate) enum Loaded {
     },
     /// The server's config or license changed.
     Capabilities(Box<ServerCapabilities>),
+    /// The active plugin list for a Time connection.
+    KTalkAvailability { check: u64, available: bool },
     /// Something from the WebSocket.
     Ws(WsSignal),
     /// A muted channel's unread posts, for [`Fetch::UnreadPosts`].

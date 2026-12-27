@@ -4141,6 +4141,12 @@ impl Live {
             .is_some_and(|features| !features.scheduled)
     }
 
+    /// Whether this account's server has advertised its KTalk plugin.
+    pub(crate) fn ktalk_available(&self) -> bool {
+        self.server_features
+            .is_some_and(|features| features.ktalk_available)
+    }
+
     /// What the server allows this user, once its config came.
     fn user_features(&self) -> Option<Features> {
         self.server_features

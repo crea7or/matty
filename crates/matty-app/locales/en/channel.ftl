@@ -777,6 +777,8 @@ sharing-stop-command = Stop screen sharing mode
 # A meeting link's button, and the palette command for the latest one.
 meeting-join = Join { $provider } meeting
 meeting-start-ktalk = Start meeting
+meeting-ktalk-start-failed = Couldn't start the KTalk meeting. { $error }
+meeting-ktalk-start-offline = Couldn't start the KTalk meeting.
 meeting-ktalk-title = KTalk meeting
 meeting-status-offer = Set your status to In a meeting for an hour?
 meeting-status-set = Set status

@@ -67,6 +67,32 @@ fn the_recorded_server_config_gives_capabilities() {
     assert!(caps.minimum_supported().is_ok());
 }
 
+#[tokio::test]
+async fn ktalk_requires_the_active_plugin_id() {
+    for (plugins, available) in [
+        (json!([{"id": "playbooks"}, {"id": "ktalk"}]), true),
+        (json!([{"id": "ktalk-preview"}]), false),
+        (json!([]), false),
+    ] {
+        let server = MockServer::start().await;
+        on(&server, "GET", "plugins/webapp")
+            .and(header("authorization", "Bearer fixture-token"))
+            .once(ok(plugins))
+            .await;
+        let client = Client::new(server.uri())
+            .unwrap()
+            .with_token("fixture-token");
+        assert_eq!(client.ktalk_available().await.unwrap(), available);
+    }
+
+    let server = MockServer::start().await;
+    on(&server, "GET", "plugins/webapp")
+        .once(ResponseTemplate::new(404))
+        .await;
+    let client = Client::new(server.uri()).unwrap();
+    assert!(client.ktalk_available().await.unwrap_err().is_not_found());
+}
+
 fn emoji(n: usize) -> Vec<Value> {
     (0..n)
         .map(|i| json!({"id": format!("e{i}"), "name": format!("e{i}")}))

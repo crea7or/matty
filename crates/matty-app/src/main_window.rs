@@ -3135,6 +3135,8 @@ impl MainWindow {
     fn forget_server_about(&mut self, cx: &mut Context<Self>) {
         self.queued = 0;
         self.outbox.clear();
+        self.channel
+            .update(cx, |view, cx| view.set_ktalk_available(false, cx));
         about::forget_server(cx);
         self.refresh_about(cx);
         if UserGroups::available(cx) {
@@ -4208,6 +4210,9 @@ impl MainWindow {
             self.account.update(cx, |view, cx| view.refresh_items(cx));
         }
         if let Some(features) = update.features.take() {
+            self.channel.update(cx, |view, cx| {
+                view.set_ktalk_available(features.ktalk_available, cx)
+            });
             Features::set(features, cx);
             // The team menu offers Integrations only where the server has them.
             self.teams_model

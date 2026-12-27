@@ -116,6 +116,8 @@ pub struct UnsupportedVersion {
 /// The feature gates Matty reads from a server.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ServerCapabilities {
+    /// The server advertises an active KTalk plugin.
+    pub ktalk_available: bool,
     /// The gates the app keeps as they are.
     pub gates: Gates,
     /// Server version.
@@ -735,6 +737,7 @@ impl ServerCapabilities {
                 == Some("default_on"),
         };
         Ok(Self {
+            ktalk_available: false,
             gates,
             version,
             build_number: text(config, "BuildNumber").map(str::to_string),

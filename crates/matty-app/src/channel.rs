@@ -3450,6 +3450,7 @@ pub struct ChannelView {
     /// A server's sidebar is up, so with no channel open the view says
     /// none is picked rather than that Matty is not connected.
     connected: bool,
+    ktalk_available: bool,
     /// Dedicated counter view so typing updates never redraw `ChannelView`.
     draft_counter: Entity<DraftCounter>,
     /// Generation bumped only when transcript-visible state changes.
@@ -4403,6 +4404,7 @@ impl ChannelView {
             open_at_end: false,
             wait_for_newest: None,
             connected: crate::preview::enabled(),
+            ktalk_available: false,
             draft_counter: cx.new(|_| DraftCounter::new()),
             transcript_gen: 0,
             profile_index: Rc::default(),
@@ -5165,7 +5167,14 @@ impl ChannelView {
         self.notify_posts(cx);
     }
 
-    /// The banner went to or from "You're offline" (#163).
+    /// Updates the meeting button from the server shown in this pane.
+    pub(crate) fn set_ktalk_available(&mut self, available: bool, cx: &mut Context<Self>) {
+        if self.ktalk_available != available {
+            self.ktalk_available = available;
+            cx.notify();
+        }
+    }
+
     /// Whether a server's sidebar is up; see [`ChannelView::empty`].
     pub fn set_connected(&mut self, connected: bool, cx: &mut Context<Self>) {
         if self.connected != connected {
@@ -5174,6 +5183,7 @@ impl ChannelView {
         }
     }
 
+    /// The banner went to or from "You're offline" (#163).
     pub fn set_offline(&mut self, offline: bool) {
         self.offline = offline;
     }
@@ -7816,7 +7826,11 @@ impl ChannelView {
                         ))
                     })
                     .when(
-                        channel.writable() && !channel.loading && self.connected && !self.offline,
+                        self.ktalk_available
+                            && channel.writable()
+                            && !channel.loading
+                            && !self.away
+                            && !self.offline,
                         |row| {
                             let label = t!("meeting-start-ktalk");
                             row.child(style::tipped(

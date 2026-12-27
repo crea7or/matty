@@ -31,6 +31,8 @@ use crate::ui::{
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Features {
     pub gates: Gates,
+    /// This server has an active KTalk plugin.
+    pub ktalk_available: bool,
     /// Scheduled messages.
     pub scheduled: bool,
     /// The composer's emoji picker has a GIFs tab (`EnableGifPicker` with
@@ -79,6 +81,7 @@ impl Features {
     pub fn of(capabilities: &matty_api::ServerCapabilities) -> Self {
         Self {
             gates: capabilities.gates,
+            ktalk_available: capabilities.ktalk_available,
             scheduled: capabilities.scheduled_posts,
             gifs: capabilities.giphy_key.is_some(),
             integrations: capabilities.incoming_webhooks

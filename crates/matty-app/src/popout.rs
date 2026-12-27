@@ -856,6 +856,7 @@ impl PopOutView {
                     view.set_directory(directory);
                     view.set_categories(categories, cx);
                     view.set_split_controls(host == Host::Split, cx);
+                    view.set_ktalk_available(live.as_ref().is_some_and(Live::ktalk_available), cx);
                 });
                 cx.subscribe_in(&view, window, Self::channel_event).detach();
                 Content::Channel(view)
@@ -1402,6 +1403,9 @@ impl PopOutView {
         cx: &mut Context<Self>,
     ) {
         view.update(cx, |view, cx| {
+            if let Some(features) = update.features {
+                view.set_ktalk_available(features.ktalk_available, cx);
+            }
             if let Some(name) = update.renamed.take() {
                 view.rename(name, window, cx);
             }
