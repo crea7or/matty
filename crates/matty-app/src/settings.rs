@@ -1626,7 +1626,7 @@ pub fn default_path() -> Option<PathBuf> {
     #[cfg(target_family = "wasm")]
     return Some(PathBuf::from("Matty/settings.json"));
     #[cfg(not(target_family = "wasm"))]
-    dirs::config_dir().map(|dir| dir.join("Matty").join("settings.json"))
+    dirs::config_dir().map(|dir| dir.join("Matty Time").join("settings.json"))
 }
 
 /// The key a settings export file carries, so a style or any other JSON

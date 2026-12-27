@@ -18,7 +18,7 @@ fn socket_path() -> Option<PathBuf> {
     } else {
         "matty.sock"
     };
-    dirs::config_dir().map(|dir| dir.join("Matty").join(name))
+    dirs::config_dir().map(|dir| dir.join("Matty Time").join(name))
 }
 
 /// Hands `link` to the Matty already running, if there is one; `true`

@@ -17,7 +17,7 @@ pub fn dir() -> Option<PathBuf> {
     #[cfg(target_family = "wasm")]
     return None;
     #[cfg(not(target_family = "wasm"))]
-    dirs::data_local_dir().map(|dir| dir.join("Matty").join("fonts"))
+    dirs::data_local_dir().map(|dir| dir.join("Matty Time").join("fonts"))
 }
 
 /// Whether `path` names a font file Matty loads.

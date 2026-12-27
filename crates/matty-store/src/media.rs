@@ -347,5 +347,5 @@ pub fn dir_for_key(key: &str) -> Option<PathBuf> {
     if !crate::is_account_key(key) {
         return None;
     }
-    dirs::cache_dir().map(|dir| dir.join("Matty").join("media").join(key))
+    dirs::cache_dir().map(|dir| dir.join("Matty Time").join("media").join(key))
 }

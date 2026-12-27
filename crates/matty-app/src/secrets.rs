@@ -12,7 +12,7 @@
 use crate::settings::SavedAccount;
 
 /// The credential store's service name for Matty's items.
-const SERVICE: &str = "Matty";
+const SERVICE: &str = "Matty Time";
 
 /// One item per server and user.
 #[cfg(not(target_family = "wasm"))]

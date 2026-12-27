@@ -1039,7 +1039,7 @@ fn follow_close_to_tray(settings: &Entity<SettingsStore>, cx: &mut App) {
 
 /// The app's id: the macOS bundle id, and on Linux the Wayland app id and
 /// X11 class that desktops match to `packaging/linux/dev.arya.matty.desktop`.
-pub const APP_ID: &str = "dev.arya.matty";
+pub const APP_ID: &str = "io.rustime.MattyTime";
 
 /// The display a window's saved bounds are on. The Windows backend checks
 /// them against the selected display, not the whole desktop: without a

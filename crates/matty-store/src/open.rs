@@ -238,7 +238,7 @@ pub fn path_for_key(key: &str) -> Option<PathBuf> {
         return None;
     }
     dirs::data_local_dir().map(|dir| {
-        dir.join("Matty")
+        dir.join("Matty Time")
             .join("accounts")
             .join(format!("{key}.sqlite"))
     })

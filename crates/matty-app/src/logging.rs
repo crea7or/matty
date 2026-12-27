@@ -220,9 +220,9 @@ impl Write for Recent {
 /// XDG state folder on Linux.
 pub fn default_dir() -> Option<PathBuf> {
     if cfg!(any(target_os = "macos", target_os = "ios")) {
-        dirs::home_dir().map(|home| home.join("Library").join("Logs").join("Matty"))
+        dirs::home_dir().map(|home| home.join("Library").join("Logs").join("Matty Time"))
     } else if cfg!(target_os = "windows") {
-        dirs::data_local_dir().map(|dir| dir.join("Matty").join("logs"))
+        dirs::data_local_dir().map(|dir| dir.join("Matty Time").join("logs"))
     } else {
         dirs::state_dir()
             .or_else(dirs::data_local_dir)
