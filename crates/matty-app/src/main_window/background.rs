@@ -91,7 +91,7 @@ pub(crate) fn start_early(cx: &mut App) {
         return;
     };
     let path = live::database_path(&account);
-    match matty_sync::spawn_at(path, live::media_dir(&account)) {
+    match matty_sync::spawn_time_at(path, live::media_dir(&account)) {
         Ok(sync) => cx.set_global(EarlySync {
             key: account.data_key(),
             sync,
@@ -125,7 +125,7 @@ impl MainWindow {
             let path = live::database_path(account);
             let started = match take_early(&key, cx) {
                 Some(sync) => Ok(sync),
-                None => matty_sync::spawn_at(path, live::media_dir(account)),
+                None => matty_sync::spawn_time_at(path, live::media_dir(account)),
             };
             match started {
                 Ok(sync) => self.follow(sync, account, cx),
@@ -190,7 +190,7 @@ impl MainWindow {
             Some(client.with_token(token))
         };
         let path = live::database_path(account);
-        let sync = match matty_sync::spawn_at(path, live::media_dir(account)) {
+        let sync = match matty_sync::spawn_time_at(path, live::media_dir(account)) {
             Ok(sync) => sync,
             Err(error) => {
                 tracing::warn!(%error, "could not start a saved server's sync");

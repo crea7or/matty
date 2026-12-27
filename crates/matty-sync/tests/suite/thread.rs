@@ -12,6 +12,66 @@ fn post(id: &str, root: &str, at: i64) -> Value {
            "create_at": at, "update_at": at, "message": id})
 }
 
+/// Time's cached and connected timelines keep replies in the thread even
+/// when the server does not advertise a Mattermost thread mode.
+#[tokio::test(flavor = "multi_thread")]
+async fn time_keeps_replies_in_threads_without_the_mattermost_flag() {
+    assert!(
+        common::fixture::<Value>("config_client")
+            .get("CollapsedThreads")
+            .is_none()
+    );
+    let server = server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("account.sqlite");
+    {
+        let store = matty_store::Store::open(&path).unwrap();
+        matty_store::posts::set_cursor(store.conn(), "collapsed_threads", "0").unwrap();
+        let posts = serde_json::from_value::<Vec<matty_api::models::Post>>(json!([
+            post("root1", "", 100),
+            post("r1", "root1", 200),
+        ]))
+        .unwrap();
+        matty_store::posts::insert_posts(store.conn(), &posts).unwrap();
+    }
+
+    let sync = matty_sync::spawn_time_at(path, None).unwrap();
+    let changes = sync.subscribe();
+    sync.send(Command::OpenChannel {
+        channel_id: "c1".into(),
+    });
+    wait_for!(changes, ChangeSet::CollapsedThreads(true));
+    let posts = wait_for!(changes, ChangeSet::Posts { channel_id, posts }
+        if channel_id == "c1" && !posts.is_empty() => posts);
+    assert_eq!(
+        posts
+            .iter()
+            .map(|post| post.id.as_str())
+            .collect::<Vec<_>>(),
+        ["root1"]
+    );
+
+    sync.send(Command::OpenThread {
+        root_id: "root1".into(),
+    });
+    let posts = wait_for!(changes, ChangeSet::Thread { root_id, posts, .. }
+        if root_id == "root1" && !posts.is_empty() => posts);
+    assert_eq!(
+        posts
+            .iter()
+            .map(|post| post.id.as_str())
+            .collect::<Vec<_>>(),
+        ["root1", "r1"]
+    );
+
+    sync.send(common::connect(&server));
+    let capabilities = wait_for!(changes, ChangeSet::Config(capabilities) => capabilities);
+    assert_eq!(
+        capabilities.collapsed_threads,
+        matty_api::capabilities::CollapsedThreads::AlwaysOn
+    );
+}
+
 /// A long thread opens on its newest page and pages back (#122): the
 /// snapshot says older replies remain until the page that reaches the root.
 #[tokio::test(flavor = "multi_thread")]

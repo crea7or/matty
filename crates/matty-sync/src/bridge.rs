@@ -45,7 +45,7 @@ impl SyncHandle {
 
 /// Starts the engine on its own thread, owning `store`.
 pub fn spawn(store: Store) -> io::Result<SyncHandle> {
-    start(move || store, None, false)
+    start(move || store, None, Workspace::Mattermost)
 }
 
 /// [`spawn`] over the database at `path`, opened on the sync thread so the
@@ -54,6 +54,19 @@ pub fn spawn(store: Store) -> io::Result<SyncHandle> {
 /// against the server, only without a cache. Images go to the media
 /// cache at `media`, when given (PLAN §6.5).
 pub fn spawn_at(path: PathBuf, media: Option<PathBuf>) -> io::Result<SyncHandle> {
+    spawn_workspace(path, media, Workspace::Mattermost)
+}
+
+/// Starts a Time workspace with replies collapsed, including offline cache reads.
+pub fn spawn_time_at(path: PathBuf, media: Option<PathBuf>) -> io::Result<SyncHandle> {
+    spawn_workspace(path, media, Workspace::Time)
+}
+
+fn spawn_workspace(
+    path: PathBuf,
+    media: Option<PathBuf>,
+    workspace: Workspace,
+) -> io::Result<SyncHandle> {
     let media = media.map(matty_store::media::MediaCache::new);
     // The browser has no files; images stay in the database in memory.
     #[cfg(target_family = "wasm")]
@@ -67,7 +80,7 @@ pub fn spawn_at(path: PathBuf, media: Option<PathBuf>) -> io::Result<SyncHandle>
             }
         },
         media,
-        false,
+        workspace,
     )
 }
 
@@ -82,9 +95,26 @@ pub fn spawn_demo(snapshot: &[u8]) -> io::Result<Option<(SyncHandle, DemoAccount
     let sync = start(
         move || store,
         Some(matty_store::media::MediaCache::in_database()),
-        true,
+        Workspace::Demo,
     )?;
     Ok(Some((sync, account)))
+}
+
+enum Workspace {
+    Mattermost,
+    Time,
+    Demo,
+}
+
+impl Workspace {
+    fn engine(self, store: Store, media: Option<matty_store::media::MediaCache>) -> Engine {
+        let engine = Engine::new(store).with_media(media);
+        match self {
+            Self::Mattermost => engine,
+            Self::Time => engine.with_time_threads(),
+            Self::Demo => engine.with_demo(true),
+        }
+    }
 }
 
 /// On the web the engine runs on the page's event loop: the browser has
@@ -94,15 +124,11 @@ pub fn spawn_demo(snapshot: &[u8]) -> io::Result<Option<(SyncHandle, DemoAccount
 fn start(
     open: impl FnOnce() -> Store + 'static,
     media: Option<matty_store::media::MediaCache>,
-    demo: bool,
+    workspace: Workspace,
 ) -> io::Result<SyncHandle> {
     let (messages, inbox) = mpsc::unbounded_channel();
     matty_api::rt::run_local(async move {
-        Engine::new(open())
-            .with_media(media)
-            .with_demo(demo)
-            .run(inbox)
-            .await;
+        workspace.engine(open(), media).run(inbox).await;
         tracing::debug!("sync engine stopped");
     });
     Ok(SyncHandle { messages })
@@ -112,7 +138,7 @@ fn start(
 fn start(
     open: impl FnOnce() -> Store + Send + 'static,
     media: Option<matty_store::media::MediaCache>,
-    demo: bool,
+    workspace: Workspace,
 ) -> io::Result<SyncHandle> {
     let (messages, inbox) = mpsc::unbounded_channel();
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -127,12 +153,7 @@ fn start(
                 // Lives as long as the engine; dropped on this thread.
                 let _wake = crate::wake::WakeWatch::start(messages.clone());
                 runtime.spawn(crate::netwatch::watch(messages));
-                runtime.block_on(
-                    Engine::new(open())
-                        .with_media(media)
-                        .with_demo(demo)
-                        .run(inbox),
-                );
+                runtime.block_on(workspace.engine(open(), media).run(inbox));
                 runtime.shutdown_timeout(SHUTDOWN_GRACE);
                 tracing::debug!("sync engine stopped");
             }

@@ -1281,7 +1281,7 @@ impl Live {
         account: &SavedAccount,
     ) -> std::io::Result<(Self, async_channel::Receiver<ChangeSet>)> {
         let media = media_dir(account);
-        let sync = matty_sync::spawn_at(path, media)?;
+        let sync = matty_sync::spawn_time_at(path, media)?;
         Ok(Self::start_with(sync, account))
     }
 

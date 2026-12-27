@@ -909,6 +909,7 @@ pub(crate) struct Engine {
     /// reactions, saves and acknowledgements stay on this page and read as
     /// done, instead of "You're offline".
     demo: bool,
+    time_threads: bool,
     /// Sidebars go out with their direct messages' newest posts.
     previews: bool,
     loaded: mpsc::UnboundedSender<Loaded>,
@@ -1007,6 +1008,7 @@ impl Engine {
             peeked: None,
             session: None,
             demo: false,
+            time_threads: false,
             previews: false,
             loaded,
             loaded_inbox: Some(loaded_inbox),
@@ -1041,6 +1043,22 @@ impl Engine {
     pub(crate) fn with_demo(mut self, demo: bool) -> Self {
         self.demo = demo;
         self
+    }
+
+    /// Time uses threads even when its config omits Mattermost's feature flag.
+    /// Migrate the cached mode before serving a timeline, including offline.
+    pub(crate) fn with_time_threads(mut self) -> Self {
+        self.time_threads = true;
+        if let Err(error) = posts::set_cursor(self.store.conn(), CRT_KEY, "1") {
+            tracing::error!(%error, "could not store the Time thread mode");
+        }
+        self
+    }
+
+    fn apply_time_capabilities(&self, capabilities: &mut ServerCapabilities) {
+        if self.time_threads {
+            capabilities.collapsed_threads = CollapsedThreads::AlwaysOn;
+        }
     }
 
     pub(crate) fn with_media(mut self, media: Option<matty_store::media::MediaCache>) -> Self {
@@ -1193,6 +1211,9 @@ impl Engine {
             let command = match message {
                 Message::Command(command) => command,
                 Message::Subscribe(sender) => {
+                    if self.time_threads {
+                        let _ = sender.try_send(ChangeSet::CollapsedThreads(true));
+                    }
                     self.subscribers.push(sender);
                     // The new subscriber has seen no one yet.
                     self.sent_users.clear();
@@ -3704,10 +3725,11 @@ impl Engine {
         match result {
             Loaded::Account {
                 me,
-                capabilities,
+                mut capabilities,
                 preferences,
                 teams,
             } => {
+                self.apply_time_capabilities(&mut capabilities);
                 let crt = collapsed_threads(capabilities.collapsed_threads, &preferences);
                 let tx = self.store.write()?;
                 sidebar::upsert_users(&tx, std::slice::from_ref(&*me))?;
@@ -4357,7 +4379,8 @@ impl Engine {
                 tx.commit()?;
                 dirty.teams.insert(team_id);
             }
-            Loaded::Capabilities(capabilities) => {
+            Loaded::Capabilities(mut capabilities) => {
+                self.apply_time_capabilities(&mut capabilities);
                 let preferences = all_preferences(self.store.conn())?;
                 let crt = collapsed_threads(capabilities.collapsed_threads, &preferences);
                 let went_off = !crt && cached_crt(self.store.conn())?;
