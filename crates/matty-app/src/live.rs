@@ -6270,9 +6270,7 @@ fn connection_state(state: &matty_api::ws::ConnectionState) -> ConnectionState {
     }
 }
 
-/// Checks `url` and reads how its server lets people sign in: `system/ping`
-/// first, then the client config. A server older than Matty supports is
-/// refused here, before anyone signs in.
+/// Checks the server's health and reads Time's client configuration.
 pub async fn check_server(url: String) -> Result<(ServerCapabilities, Option<Arc<Image>>), String> {
     let address = url.clone();
     let answer = matty_sync::io::run(async move {
@@ -6298,12 +6296,17 @@ pub async fn check_server(url: String) -> Result<(ServerCapabilities, Option<Arc
         Ok((capabilities, brand))
     });
     match answer.recv().await {
-        Ok(Ok((capabilities, brand))) => supported(capabilities).map(|caps| (caps, brand)),
+        Ok(Ok((mut capabilities, brand))) => {
+            capabilities.sso = Default::default();
+            capabilities.ldap = false;
+            Ok((capabilities, brand))
+        }
         Ok(Err(error)) => Err(probe_error(&address, &error)),
         Err(_) => Err(STOPPED.into()),
     }
 }
 
+#[cfg(test)]
 /// `capabilities` if the server is at or above Matty's version floor
 /// (PLAN §6.3), otherwise the sentence naming both versions.
 fn supported(capabilities: ServerCapabilities) -> Result<ServerCapabilities, String> {
@@ -6326,10 +6329,7 @@ fn signed_in(
     }
 }
 
-/// Signs in to `url` with a login id and password, an MFA code once the
-/// server asked for one, and `ldap_only` for AD/LDAP. `device_id` stays
-/// empty: the server only takes a push-notification device there
-/// (PLAN §6.3).
+/// Signs in to Time with a login and password.
 pub async fn sign_in(url: String, sign_in: PasswordSignIn) -> Result<SignedIn, SignInFailure> {
     let address = url.clone();
     let with = if sign_in.ldap_only {
@@ -6338,14 +6338,9 @@ pub async fn sign_in(url: String, sign_in: PasswordSignIn) -> Result<SignedIn, S
         SignInWith::Password
     };
     let answer = matty_sync::io::run(async move {
-        let credentials = matty_api::Credentials {
-            login_id: sign_in.login_id,
-            password: sign_in.password,
-            mfa_token: sign_in.mfa_token,
-            ldap_only: sign_in.ldap_only,
-            ..Default::default()
-        };
-        Client::new(&url)?.login(&credentials).await
+        Client::new(&url)?
+            .login_time(&sign_in.login_id, &sign_in.password)
+            .await
     });
     signed_in(&address, with, answer.recv().await.ok())
 }

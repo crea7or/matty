@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use tokio_tungstenite::tungstenite::Message;
-use wiremock::matchers::{method, path_regex};
+use wiremock::matchers::{body_json, body_partial_json, header, method, path, path_regex};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 use crate::common::{ME, fixture, get, ok, until, wait_for};
@@ -32,7 +32,7 @@ type Channels = Arc<Mutex<BTreeMap<String, BTreeMap<String, Post>>>>;
 /// account that has them all cached.
 struct Town {
     /// Runs while this does.
-    _api: MockServer,
+    api: MockServer,
     url: String,
     channels: Channels,
     /// The channels asked to catch up, with their `since`.
@@ -268,7 +268,7 @@ impl Town {
         let events = broadcast::channel(256).0;
         let url = socket_before(&api, resumes.clone(), sockets.clone(), events.clone()).await;
         Self {
-            _api: api,
+            api,
             url,
             channels,
             asks,
@@ -392,7 +392,16 @@ async fn socket_before(
                     let digits = next.split(|c: char| !c.is_ascii_digit()).next();
                     seq = digits.unwrap().parse().unwrap();
                 }
-                let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+                let mut socket = tokio_tungstenite::accept_hdr_async(
+                    stream,
+                    |request: &tokio_tungstenite::tungstenite::handshake::server::Request,
+                     response| {
+                        assert_eq!(request.headers()["authorization"], "Bearer token");
+                        Ok(response)
+                    },
+                )
+                .await
+                .unwrap();
                 let id = sockets.fetch_add(1, Ordering::Relaxed);
                 if !resumed {
                     // Late, as over a slow network: Matty has gone on.
@@ -462,6 +471,87 @@ fn close(sync: &SyncHandle, channel_id: &str) {
 async fn reconnect(sync: &SyncHandle, changes: &Changes) {
     sync.send(Command::Reconnect);
     wait_for!(changes, ChangeSet::Connection(Connection::Resynced));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn time_password_session_sends_receives_and_recovers_missed_messages() {
+    let town = Town::new(1).await;
+    Mock::given(method("POST"))
+        .and(path("/api/v5/auth/login"))
+        .and(header("origin", town.url.as_str()))
+        .and(header("x-requested-with", "XMLHttpRequest"))
+        .and(body_json(
+            json!({"login": "me", "password": "fixture-password"}),
+        ))
+        .respond_with(ok(json!({"access_token": "token"})))
+        .expect(1)
+        .mount(&town.api)
+        .await;
+    let mut sent = post("sent", "c000", 2000);
+    sent.pending_post_id = "pending-test".into();
+    sent.user_id = ME.into();
+    Mock::given(method("POST"))
+        .and(path("/api/v4/posts"))
+        .and(header("authorization", "Bearer token"))
+        .and(body_partial_json(
+            json!({"channel_id": "c000", "message": "sent"}),
+        ))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!(sent)))
+        .expect(1)
+        .mount(&town.api)
+        .await;
+    let signed_in = Client::new(&town.url)
+        .unwrap()
+        .login_time("me", "fixture-password")
+        .await
+        .unwrap();
+    assert_eq!(signed_in.user.id, ME);
+
+    let sync = matty_sync::spawn_at(town.cache(), None).unwrap();
+    let changes = sync.subscribe();
+    open(&sync, "c000");
+    sync.send(Command::Connect {
+        client: signed_in.client,
+    });
+    wait_for!(changes, ChangeSet::Connection(Connection::Resynced));
+    assert!(until(async || town.sockets.load(Ordering::Relaxed) == 1).await);
+
+    sync.send(Command::SendPost {
+        pending_post_id: sent.pending_post_id.clone(),
+        channel_id: "c000".into(),
+        root_id: String::new(),
+        message: sent.message.clone(),
+        file_ids: Vec::new(),
+        local_files: Vec::new(),
+        props: Default::default(),
+        kind: String::new(),
+        priority: None,
+    });
+    let store = Store::open(&town.cache()).unwrap();
+    assert!(until(async || posts::exists(store.conn(), "sent").unwrap()).await);
+    town.send(sent);
+    town.live(post("received", "c000", 3000)).await;
+
+    town.resumes.store(false, Ordering::Relaxed);
+    for i in 0..45 {
+        town.add(post(&format!("missed-{i}"), "c000", 4000 + i));
+    }
+    reconnect(&sync, &changes).await;
+    assert!(until(async || town.sockets.load(Ordering::Relaxed) >= 2).await);
+    assert!(until(async || posts::exists(store.conn(), "missed-44").unwrap()).await);
+    for i in 0..45 {
+        assert!(posts::exists(store.conn(), &format!("missed-{i}")).unwrap());
+    }
+    assert!(!posts::exists(store.conn(), "pending-test").unwrap());
+    assert_eq!(
+        posts::post(store.conn(), "received")
+            .unwrap()
+            .unwrap()
+            .user_id,
+        "ada"
+    );
+    drop(store);
+    town.quit(sync, changes).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

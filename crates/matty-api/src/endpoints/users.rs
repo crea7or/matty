@@ -1,6 +1,6 @@
 //! Sign-in, sessions and the current user (PLAN §6.3 "Login details", §6.6).
 
-use reqwest::Method;
+use reqwest::{Method, header};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -58,6 +58,17 @@ struct LoginBody<'a> {
     device_id: &'a str,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     ldap_only: bool,
+}
+
+#[derive(Serialize)]
+struct TimeLoginBody<'a> {
+    login: &'a str,
+    password: &'a str,
+}
+
+#[derive(serde::Deserialize)]
+struct TimeLoginResponse {
+    access_token: String,
 }
 
 /// A successful sign-in: a client that carries the new session, and the user.
@@ -171,6 +182,52 @@ impl Client {
         };
         let body = encode(&body)?;
         self.sign_in("users/login", body).await
+    }
+
+    /// Signs in to Time using its password endpoint and verifies the new
+    /// Bearer session against the profile endpoint before returning it.
+    pub async fn login_time(&self, login: &str, password: &str) -> Result<SignedIn> {
+        let base = self.base_url();
+        let local = base.host_str().is_some_and(|host| {
+            host.trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+        });
+        if base.scheme() != "https" && !local {
+            return Err(ApiError::InvalidUrl(
+                "Time password sign-in requires HTTPS".into(),
+            ));
+        }
+        if !base.username().is_empty() || base.password().is_some() {
+            return Err(ApiError::InvalidUrl(
+                "enter credentials in the Time sign-in form".into(),
+            ));
+        }
+        let url = base
+            .join("api/v5/auth/login")
+            .map_err(|error| ApiError::InvalidUrl(error.to_string()))?;
+        let reply: TimeLoginResponse = self
+            .json_at(
+                Method::POST,
+                url,
+                &[],
+                Some(&TimeLoginBody { login, password }),
+                &[(header::ORIGIN, base.origin().ascii_serialization())],
+            )
+            .await?;
+        if reply.access_token.is_empty()
+            || !reply.access_token.bytes().all(|b| b.is_ascii_graphic())
+        {
+            return Err(ApiError::Decode(
+                "Time did not return a usable session token".into(),
+            ));
+        }
+        let client = self.with_token(reply.access_token);
+        let user = client.me().await?;
+        if user.id.is_empty() {
+            return Err(ApiError::Decode("Time did not return an account ID".into()));
+        }
+        Ok(SignedIn { client, user })
     }
 
     /// `POST users/login/desktop_token`: finishes SSO with the short-lived
