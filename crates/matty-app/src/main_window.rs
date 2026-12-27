@@ -1207,6 +1207,19 @@ impl MainWindow {
             ThreadsModel::default()
         };
         let threads = cx.new(|cx| ThreadsView::new(threads_model, me, window, cx));
+        #[cfg(desktop_media)]
+        {
+            channel.update(cx, |view, _| {
+                view.media_preview = Some(file_preview.downgrade())
+            });
+            right_pane.update(cx, |view, _| {
+                view.media_preview = Some(file_preview.downgrade())
+            });
+            let thread_detail = threads.read(cx).detail().clone();
+            thread_detail.update(cx, |view, _| {
+                view.media_preview = Some(file_preview.downgrade())
+            });
+        }
         let this = cx.entity().downgrade();
         threads.update(cx, |view, _| {
             view.set_saved_lookup(Rc::new(move |post_id, cx| {
@@ -2303,9 +2316,16 @@ impl MainWindow {
         }));
     }
 
-    /// Opens a downloaded file: text and code in Matty's preview (#1002),
-    /// anything else with the system.
+    /// Opens a downloaded file in Matty's preview or hands it to the system.
     fn open_saved(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        #[cfg(desktop_media)]
+        if self.file_preview.update(cx, |preview, cx| {
+            preview.expect_download(None);
+            preview.show_media(&path, cx)
+        }) {
+            cx.notify();
+            return;
+        }
         let text = crate::file_preview::language(&path).and_then(|language| {
             let small = std::fs::metadata(&path)
                 .is_ok_and(|meta| meta.len() <= crate::file_preview::MAX_BYTES);
@@ -2334,6 +2354,12 @@ impl MainWindow {
             }
             DownloadState::Done(path) => {
                 let quiet = crate::attachments::QuietDownloads::take(cx, &file_id);
+                #[cfg(desktop_media)]
+                let quiet = quiet
+                    || (crate::file_preview::audio_only(&path).is_some()
+                        && !self
+                            .file_preview
+                            .update(cx, |preview, _| preview.accept_download(&file_id)));
                 self.set_download(file_id, FileDownload::Saved(path.clone()), cx);
                 self.push_download_toast(&path, cx);
                 if !quiet {
@@ -4689,6 +4715,11 @@ impl MainWindow {
 
     /// Shows `id` without touching the history: Back and Forward use it.
     fn show_channel(&mut self, id: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(desktop_media)]
+        if self.selected_channel.as_ref() != Some(&id) || self.threads_open || self.drafts_open {
+            self.file_preview
+                .update(cx, |preview, cx| preview.leave_media(window, cx));
+        }
         // A notification, link, draft or Back may name another team's channel.
         self.show_team_of(&id, window, cx);
         edit_undo::dismiss(cx);
@@ -6847,6 +6878,9 @@ impl MainWindow {
         if self.login.is_some() {
             return;
         }
+        #[cfg(desktop_media)]
+        self.file_preview
+            .update(cx, |preview, cx| preview.leave_media(window, cx));
         self.recent_notified.clear();
         self.unanswered.clear();
         self.mention_timer = None;

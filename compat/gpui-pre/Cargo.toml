@@ -1,0 +1,12 @@
+[package]
+name = "gpui-pre"
+version = "0.3.16"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+gpui = { path = "../../vendor/gpui/crates/gpui", default-features = false }
+
+[lib]
+path = "lib.rs"

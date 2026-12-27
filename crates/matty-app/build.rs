@@ -11,6 +11,13 @@ mod lockfile;
 
 fn main() {
     pdf_viewer();
+    println!("cargo:rustc-check-cfg=cfg(desktop_media)");
+    if matches!(
+        std::env::var("CARGO_CFG_TARGET_OS").as_deref(),
+        Ok("windows" | "macos" | "linux")
+    ) {
+        println!("cargo:rustc-cfg=desktop_media");
+    }
     join_locales();
     build_info();
 }

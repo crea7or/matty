@@ -305,7 +305,15 @@ impl WindowHost for MainWindow {
                 let path = path.clone();
                 self.open_saved(path, cx);
             }
-            _ if self.live.is_some() => self.start_download(file_id, cx),
+            _ if self.live.is_some() => {
+                #[cfg(desktop_media)]
+                if !crate::attachments::QuietDownloads::contains(cx, file_id) {
+                    self.file_preview.update(cx, |preview, _| {
+                        preview.expect_download(Some(file_id.clone()));
+                    });
+                }
+                self.start_download(file_id, cx);
+            }
             _ => {
                 // Preview has no server: show the card and toast a finished
                 // download would.

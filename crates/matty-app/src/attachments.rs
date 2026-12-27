@@ -966,6 +966,12 @@ pub struct QuietDownloads(std::collections::HashSet<SharedString>);
 impl gpui_kit::Global for QuietDownloads {}
 
 impl QuietDownloads {
+    #[cfg(desktop_media)]
+    pub fn contains(cx: &App, file_id: &SharedString) -> bool {
+        cx.try_global::<Self>()
+            .is_some_and(|quiet| quiet.0.contains(file_id))
+    }
+
     /// Saves `file_id` without opening it once it arrives.
     pub fn mark(cx: &mut App, file_id: SharedString) {
         cx.default_global::<Self>().0.insert(file_id);

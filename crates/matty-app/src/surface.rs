@@ -481,6 +481,9 @@ pub struct Surface {
     pub(crate) lightbox: Entity<LightboxState>,
     _tray_preview: Option<Subscription>,
     pub(crate) lightbox_handle: DialogHandle,
+    /// The containing main window's single media player.
+    #[cfg(desktop_media)]
+    pub(crate) media_preview: Option<WeakEntity<crate::file_preview::FilePreviewView>>,
     /// What is behind each of the lightbox's images, for its actions.
     pub(crate) lightbox_items: Vec<LightboxItem>,
     /// The file in the lightbox whose original was last asked for.
@@ -690,6 +693,8 @@ impl Surface {
             lightbox: Self::lightbox(cx),
             _tray_preview: None,
             lightbox_handle: DialogHandle::new(false),
+            #[cfg(desktop_media)]
+            media_preview: None,
             lightbox_items: Vec::new(),
             original_asked: None,
             pdf: None,
@@ -2312,6 +2317,19 @@ pub(crate) trait PostHost:
         let Some(index) = uploads.iter().position(|upload| &upload.id == id) else {
             return;
         };
+        #[cfg(desktop_media)]
+        if let UploadSource::Path(path) = &uploads[index].source
+            && let Some(owner) = self.media_preview.as_ref().and_then(WeakEntity::upgrade)
+            && owner.update(cx, |preview, cx| {
+                if !preview.show_media(path, cx) {
+                    return false;
+                }
+                preview.open_pending(window, cx);
+                true
+            })
+        {
+            return;
+        }
         let items = uploads
             .iter()
             .map(|upload| LightboxItem::Upload(upload.id.clone()))
