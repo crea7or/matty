@@ -80,6 +80,9 @@ class MattyCore extends ChangeNotifier {
   /// The server shows nothing until the user has multi-factor authentication.
   bool needsMfa = false;
 
+  /// The secret of the proxy in front of the server changed.
+  bool needsSecret = false;
+
   /// What the user has to accept before going on.
   CoreEvent_Terms? terms;
 
@@ -460,6 +463,15 @@ class MattyCore extends ChangeNotifier {
     await until(() => sections.isNotEmpty || loaded || needsMfa, const Duration(seconds: 2));
   }
 
+  /// Has the accounts on the server at [address] use another secret for its
+  /// proxy, and connects them again.
+  Future<void> changeSecret(String address, String secret) async {
+    accounts.changeSecret(address, secret).forEach(_unwatch);
+    await accounts.save();
+    if (accounts.current case final open?) await show(open);
+    await endSessions();
+  }
+
   /// Done once Rust has the workspace asked for last. It opens each on a thread
   /// of its own, so of two at once either could end up the open one.
   Future<void>? _opening;
@@ -713,6 +725,7 @@ class MattyCore extends ChangeNotifier {
     online = true;
     loaded = false;
     needsMfa = false;
+    needsSecret = false;
     terms = null;
     mfaKey = null;
     tokens = null;
@@ -849,6 +862,7 @@ class MattyCore extends ChangeNotifier {
         online = event.online;
         loaded = event.loaded;
         needsMfa = event.needsMfa;
+        needsSecret = event.needsSecret;
       case CoreEvent_Home():
         me = event.me;
         teams = event.teams;
