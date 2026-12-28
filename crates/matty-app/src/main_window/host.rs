@@ -3,10 +3,11 @@
 
 use gpui_kit::{App, Context, Entity, SharedString, Task, Window};
 
-use super::{ConnectionState, Listing, MainWindow, VIEW_DEBOUNCE, download_folder};
+use super::{Listing, MainWindow, VIEW_DEBOUNCE, download_folder};
 use crate::attachments::{Downloads, FileDownload, RecentDownloads};
 use crate::channel::{ChannelEvent, ChannelView, RemindAt};
 use crate::later::Later as _;
+use crate::links::LinkedPost;
 use crate::live::{Live, TypingLeft};
 use crate::right_pane::{RightPaneContent, RightPaneEvent, RightPaneView};
 use crate::surface::{PostEvent, PostHost as _};
@@ -57,7 +58,7 @@ impl WindowHost for MainWindow {
     }
 
     fn refused_offline(&mut self, action: &'static str, cx: &mut Context<Self>) -> bool {
-        let offline = self.connection == ConnectionState::Offline;
+        let offline = self.connection.is_offline();
         if offline {
             self.say_offline(action, cx);
         }
@@ -383,6 +384,11 @@ impl WindowHost for MainWindow {
                 self.open_thread(post_id.clone(), cx);
                 self.right_pane.update(cx, |pane, cx| pane.focus_reply(cx));
             }
+            ChannelEvent::PrepareThread(root) => {
+                if let Some(live) = &self.live {
+                    live.prepare_thread(root);
+                }
+            }
             ChannelEvent::OpenThreadWindow(root) => self.pop_out_thread(root.clone(), None, cx),
             ChannelEvent::ReplyWith { root, text } => {
                 self.open_thread(root.clone(), cx);
@@ -395,7 +401,13 @@ impl WindowHost for MainWindow {
             ChannelEvent::OpenFiles => self.show_channel_files(cx),
             ChannelEvent::OpenInfo => self.show_channel_info(cx),
             ChannelEvent::OpenPermalink { channel, post } => {
-                self.open_permalink(channel.clone(), post.clone(), window, cx);
+                let live = self.live.as_ref();
+                let root = live.and_then(|live| live.collapsed_root(post));
+                let post = LinkedPost {
+                    id: post.clone(),
+                    root: root.map(Into::into),
+                };
+                self.open_permalink(channel.clone(), post, window, cx);
             }
             ChannelEvent::OpenNextUnread => {
                 self.step_unread(crate::sidebar::Step::Next, window, cx);
@@ -686,9 +698,11 @@ impl WindowHost for MainWindow {
                     // The channel shows roots only: go to the root and open
                     // its thread, as the web app does.
                     Some(root) => {
-                        let root: SharedString = root.into();
-                        self.open_permalink(channel.clone(), root.clone(), window, cx);
-                        self.open_thread(root, cx);
+                        let post = LinkedPost {
+                            id: post.clone(),
+                            root: Some(root.into()),
+                        };
+                        self.open_permalink(channel.clone(), post, window, cx);
                     }
                     None => {
                         // From the thread's own header: the thread stays

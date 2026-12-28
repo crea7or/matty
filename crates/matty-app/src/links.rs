@@ -9,7 +9,7 @@ use gpui_kit::{
 };
 use std::sync::Arc;
 
-pub use matty_sync::links::{LinkTarget, Opening, opening, opens_directly, opens_on, route};
+pub use matty_model::links::{LinkTarget, Opening, opening, opens_directly, opens_on, route};
 
 use crate::channel::OpenEditHistory;
 use crate::confirm::Confirm;
@@ -1001,7 +1001,22 @@ pub struct JoinOffer {
     pub channel_id: SharedString,
     pub name: SharedString,
     /// The permalink's post, to jump to once joined.
-    pub post: Option<SharedString>,
+    pub post: Option<LinkedPost>,
+}
+
+/// A post to open a channel at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkedPost {
+    pub id: SharedString,
+    /// For a reply the channel leaves to its thread, the thread's root:
+    /// the channel goes there, and the thread opens at the reply.
+    pub root: Option<SharedString>,
+}
+
+impl From<SharedString> for LinkedPost {
+    fn from(id: SharedString) -> Self {
+        Self { id, root: None }
+    }
 }
 
 /// "You're not in #name": gpuicn's alert dialog, kept mounted while closed.

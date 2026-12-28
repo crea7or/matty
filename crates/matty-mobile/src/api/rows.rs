@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::commands::CommandRow;
 use super::details::{Detail, OwnDetail};
 use super::groups::GroupRow;
+use super::hooks::{IntegrationList, IntegrationMade};
 use super::integrations::{CardAction, Choice, Form, FormProblem};
 use super::sections::SectionSort;
 use super::suggestions::Suggestion;
@@ -103,6 +104,9 @@ pub enum CoreEvent {
         loaded: bool,
         /// It shows nothing until the user has multi-factor authentication.
         needs_mfa: bool,
+        /// A proxy in front of it wants another authentication secret than
+        /// the account has.
+        needs_secret: bool,
     },
     /// The account was signed out. Nothing follows.
     SignedOut {
@@ -327,6 +331,24 @@ pub enum CoreEvent {
     Groups {
         /// The groups, by name.
         rows: Vec<GroupRow>,
+    },
+    /// A team's integrations, after `load_integrations` or a change.
+    Integrations {
+        /// The team.
+        team_id: String,
+        /// The kinds the server has on.
+        lists: Vec<IntegrationList>,
+        /// Why some of them did not load.
+        problem: Option<String>,
+        /// What the change made, if anything. It is not sent again.
+        made: Option<IntegrationMade>,
+        /// The number of the change it answers, or 0.
+        number: u32,
+    },
+    /// A change to an integration failed. `Failed` says why.
+    IntegrationNotChanged {
+        /// The change's number.
+        number: u32,
     },
     /// The teams the user can join, after `browse_teams`.
     JoinableTeams {
@@ -640,6 +662,8 @@ pub struct TeamRights {
     pub leave: bool,
     /// Make user groups, on the whole server.
     pub create_groups: bool,
+    /// Manage its integrations.
+    pub integrate: bool,
 }
 
 /// A device the user is signed in on.

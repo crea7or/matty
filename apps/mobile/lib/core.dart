@@ -48,6 +48,7 @@ const _everything = TeamRights(
   createTeams: false,
   leave: false,
   createGroups: false,
+  integrate: false,
 );
 
 /// A channel on screen, or the thread that [root] starts there.
@@ -79,6 +80,9 @@ class MattyCore extends ChangeNotifier {
   /// The server shows nothing until the user has multi-factor authentication.
   bool needsMfa = false;
 
+  /// The secret of the proxy in front of the server changed.
+  bool needsSecret = false;
+
   /// What the user has to accept before going on.
   CoreEvent_Terms? terms;
 
@@ -108,6 +112,33 @@ class MattyCore extends ChangeNotifier {
 
   /// The apps that act for the user, or null until they are known.
   List<AuthorizedApp>? apps;
+
+  /// The integrations of the team asked about last, once they are known.
+  CoreEvent_Integrations? integrations;
+
+  /// Changes to them that were asked for, by number.
+  final _changes = <int, Completer<CoreEvent_Integrations?>>{};
+  int _lastChange = 0;
+
+  /// Asks for a change to them, whose answer names the number [ask] gets.
+  /// Null when [ask] did not send it, or it failed, which the app says, or took
+  /// too long.
+  Future<CoreEvent_Integrations?> change(bool Function(int number) ask) async {
+    final number = ++_lastChange;
+    final answer = _changes[number] = Completer();
+    if (!ask(number)) {
+      _changes.remove(number);
+      return null;
+    }
+    return answer.future.timeout(
+      const Duration(seconds: 30),
+      onTimeout: () {
+        _changes.remove(number);
+        failures.add('The server did not answer. Try again.');
+        return null;
+      },
+    );
+  }
 
   /// Tells the secret of a token just made.
   final tokenCreated = StreamController<String>.broadcast();
@@ -432,6 +463,15 @@ class MattyCore extends ChangeNotifier {
     await until(() => sections.isNotEmpty || loaded || needsMfa, const Duration(seconds: 2));
   }
 
+  /// Has the accounts on the server at [address] use another secret for its
+  /// proxy, and connects them again.
+  Future<void> changeSecret(String address, String secret) async {
+    accounts.changeSecret(address, secret).forEach(_unwatch);
+    await accounts.save();
+    if (accounts.current case final open?) await show(open);
+    await endSessions();
+  }
+
   /// Done once Rust has the workspace asked for last. It opens each on a thread
   /// of its own, so of two at once either could end up the open one.
   Future<void>? _opening;
@@ -685,10 +725,12 @@ class MattyCore extends ChangeNotifier {
     online = true;
     loaded = false;
     needsMfa = false;
+    needsSecret = false;
     terms = null;
     mfaKey = null;
     tokens = null;
     apps = null;
+    integrations = null;
     acting.clear();
     picked.clear();
     form = null;
@@ -820,6 +862,7 @@ class MattyCore extends ChangeNotifier {
         online = event.online;
         loaded = event.loaded;
         needsMfa = event.needsMfa;
+        needsSecret = event.needsSecret;
       case CoreEvent_Home():
         me = event.me;
         teams = event.teams;
@@ -863,6 +906,11 @@ class MattyCore extends ChangeNotifier {
         if (event.created case final created?) tokenCreated.add(created);
       case CoreEvent_Apps():
         apps = event.rows;
+      case CoreEvent_Integrations():
+        integrations = event;
+        _changes.remove(event.number)?.complete(event);
+      case CoreEvent_IntegrationNotChanged():
+        _changes.remove(event.number)?.complete(null);
       case CoreEvent_ActionDone():
         acting.remove((event.postId, event.actionId));
       case CoreEvent_Form():

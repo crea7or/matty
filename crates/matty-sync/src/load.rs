@@ -2,7 +2,7 @@
 //! runs in tasks on the sync runtime; every result comes back to the engine
 //! loop as a [`Loaded`] message, which writes it in one transaction.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -16,6 +16,7 @@ use matty_store::sidebar;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::ChangeSet;
+use crate::engine::HISTORY_PAGE;
 use crate::events::Fetch;
 
 /// Posts fetched on each side of the first unread when a channel opens.
@@ -511,47 +512,18 @@ pub(crate) async fn run(client: Client, results: UnboundedSender<Loaded>) {
     // and on the web, with nothing cached, every round trip here is one the
     // first screen waits for.
     let teams = async {
-        let mut tasks = tokio::task::JoinSet::new();
-        for team_id in team_ids {
-            let client = client.clone();
-            let user_id = user_id.clone();
-            let load = async move {
-                let loaded = team(&client, &user_id, &team_id).await;
-                (team_id, loaded)
-            };
-            #[cfg(not(target_family = "wasm"))]
-            tasks.spawn(load);
-            #[cfg(target_family = "wasm")]
-            tasks.spawn_local(load);
-        }
         // The user's own status too: without it the account menu says
         // Online after a restart while the server says Away, and sign-in
         // can't offer to leave a status set by hand.
         let mut partners = BTreeSet::from([user_id.clone()]);
-        while let Some(joined) = tasks.join_next().await {
-            let message = match joined {
-                Ok((_, Ok(loaded))) => {
-                    if let Loaded::Team { channels, .. } = &loaded {
-                        partners.extend(dm_partners(channels, &user_id));
-                    }
-                    loaded
-                }
-                Ok((team_id, Err(error))) => team_failed(team_id, &error, 1),
-                Err(error) => {
-                    tracing::error!(%error, "a team load task failed");
-                    continue;
-                }
-            };
-            if results.send(message).is_err() {
-                return;
+        self::teams(&client, &user_id, team_ids, |loaded| {
+            if let Loaded::Team { channels, .. } = &loaded {
+                partners.extend(dm_partners(channels, &user_id));
             }
-        }
-        // After the teams, so the sidebar rows are there to take them.
-        if user_statuses && !partners.is_empty() {
-            let ids: Vec<String> = partners.into_iter().collect();
-            let statuses = client.statuses(&ids).await.map(Loaded::statuses);
-            send_or_log(&results, "statuses", statuses);
-        }
+            let _ = results.send(loaded);
+        })
+        .await;
+        partners
     };
     let drafts = async {
         if !synced_drafts {
@@ -581,8 +553,19 @@ pub(crate) async fn run(client: Client, results: UnboundedSender<Loaded>) {
             send_or_log(&results, "user groups", groups);
         }
     };
-    futures_util::future::join5(teams, drafts, scheduled, emoji, groups).await;
-    let _ = results.send(Loaded::Done);
+    // Missed and waiting messages go once `Done` is sent, so nothing they
+    // don't need is waited for: a server can have thousands of emoji.
+    let loaded = async {
+        let (partners, (), ()) = tokio::join!(teams, drafts, scheduled);
+        let _ = results.send(Loaded::Done);
+        // After the teams, so the sidebar rows are there to take them.
+        if user_statuses {
+            let ids: Vec<String> = partners.into_iter().collect();
+            let statuses = client.statuses(&ids).await.map(Loaded::statuses);
+            send_or_log(&results, "statuses", statuses);
+        }
+    };
+    tokio::join!(loaded, emoji, groups);
 }
 
 /// How often a team that fails to load is asked for before it is left to
@@ -655,6 +638,137 @@ async fn load_scheduled(client: &Client, team_ids: &[String], results: &Unbounde
     ));
 }
 
+/// How many teams load at once.
+const TEAMS_AT_ONCE: usize = 8;
+
+/// Loads `team_ids` and hands each to `loaded` once it is in.
+///
+/// A team's own lists repeat every direct and group message with its people,
+/// so more than one team is asked for in one go. Where that fails, the teams
+/// are asked one by one, and only those that fail are missing.
+pub(crate) async fn teams(
+    client: &Client,
+    user_id: &str,
+    team_ids: Vec<String>,
+    mut loaded: impl FnMut(Loaded),
+) {
+    use futures_util::StreamExt as _;
+
+    let together = if team_ids.len() > 1 {
+        match every_team(client, user_id).await {
+            Ok(together) => together,
+            Err(error) => {
+                tracing::warn!(%error, "could not load the teams in one go");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let Some(mut together) = together else {
+        let mut teams = futures_util::stream::iter(team_ids.into_iter().map(|team_id| async {
+            let outcome = team(client, user_id, &team_id).await;
+            outcome.unwrap_or_else(|error| team_failed(team_id, &error, 1))
+        }))
+        .buffer_unordered(TEAMS_AT_ONCE);
+        while let Some(team) = teams.next().await {
+            loaded(team);
+        }
+        return;
+    };
+    let mut categories = futures_util::stream::iter(team_ids.into_iter().map(|team_id| async {
+        let categories = client.sidebar_categories(&team_id).await;
+        (team_id, categories)
+    }))
+    .buffer_unordered(TEAMS_AT_ONCE);
+    while let Some((team_id, categories)) = categories.next().await {
+        loaded(match categories {
+            Ok(categories) => together.team(team_id, categories),
+            Err(error) => team_failed(team_id, &error, 1),
+        });
+    }
+}
+
+/// What [`every_team`] loaded, given out team by team.
+struct Together {
+    channels: HashMap<String, Vec<Channel>>,
+    /// By the channel's team, like `channels`.
+    members: HashMap<String, Vec<ChannelMember>>,
+    /// Those of channels that are not listed, such as archived ones. Every
+    /// team gets them, so that none forgets one of its own.
+    unlisted: Vec<ChannelMember>,
+    users: Vec<User>,
+    group_users: Vec<User>,
+}
+
+impl Together {
+    /// A team's part. The first also gets the direct and group messages and
+    /// their people, whose team is "".
+    fn team(&mut self, team_id: String, categories: SidebarCategories) -> Loaded {
+        let mut channels = self.channels.remove(&team_id).unwrap_or_default();
+        channels.extend(self.channels.remove("").unwrap_or_default());
+        let mut members = self.members.remove(&team_id).unwrap_or_default();
+        members.extend(self.members.remove("").unwrap_or_default());
+        members.extend(self.unlisted.iter().cloned());
+        Loaded::Team {
+            team_id,
+            channels,
+            members,
+            categories,
+            users: std::mem::take(&mut self.users),
+            group_users: std::mem::take(&mut self.group_users),
+        }
+    }
+}
+
+/// The user's channels and memberships in every team, each once. `None` when
+/// the two lists don't match: a membership missed because the user left a
+/// channel between two pages would take its channel out of the sidebar.
+async fn every_team(client: &Client, user_id: &str) -> Result<Option<Together>, ApiError> {
+    let mut listed = client.my_channels_everywhere().await?;
+    let count = listed.len();
+    let (all_members, (users, group_users)) = tokio::try_join!(
+        client.my_channel_members_everywhere(user_id, count),
+        people(client, user_id, &mut listed),
+    )?;
+    let team_of: HashMap<&str, &str> = listed
+        .iter()
+        .map(|channel| (channel.id.as_str(), channel.team_id.as_str()))
+        .collect();
+    let mut members: HashMap<String, Vec<ChannelMember>> = HashMap::new();
+    let mut unlisted = Vec::new();
+    let mut found = HashSet::new();
+    for member in all_members {
+        match team_of.get(member.channel_id.as_str()) {
+            Some(team_id) => {
+                found.insert(member.channel_id.clone());
+                members
+                    .entry((*team_id).to_owned())
+                    .or_default()
+                    .push(member);
+            }
+            None => unlisted.push(member),
+        }
+    }
+    if found.len() < team_of.len() {
+        return Ok(None);
+    }
+    let mut channels: HashMap<String, Vec<Channel>> = HashMap::new();
+    for channel in listed {
+        channels
+            .entry(channel.team_id.clone())
+            .or_default()
+            .push(channel);
+    }
+    Ok(Some(Together {
+        channels,
+        members,
+        unlisted,
+        users,
+        group_users,
+    }))
+}
+
 pub(crate) async fn team(
     client: &Client,
     user_id: &str,
@@ -665,31 +779,7 @@ pub(crate) async fn team(
         client.my_channel_members(user_id, team_id),
         client.sidebar_categories(team_id),
     )?;
-    let partners: Vec<String> = dm_partners(&channels, user_id).collect();
-    let users = if partners.is_empty() {
-        Vec::new()
-    } else {
-        client.users_by_ids(&partners).await?
-    };
-    // The server cuts a group's name, its members' usernames, at 64
-    // characters, so the members come from the group itself.
-    let groups: Vec<String> = channels
-        .iter()
-        .filter(|channel| channel.kind == "G")
-        .map(|channel| channel.id.clone())
-        .collect();
-    let mut group_users = Vec::new();
-    if !groups.is_empty() {
-        let members = client.group_channel_members(&groups).await?;
-        for channel in channels.iter_mut().filter(|channel| channel.kind == "G") {
-            if let Some(people) = members.get(&channel.id) {
-                channel.display_name = group_display_name(people);
-            }
-        }
-        group_users = members.into_values().flatten().collect();
-        group_users.sort_by(|a, b| a.id.cmp(&b.id));
-        group_users.dedup_by(|a, b| a.id == b.id);
-    }
+    let (users, group_users) = people(client, user_id, &mut channels).await?;
     Ok(Loaded::Team {
         team_id: team_id.to_owned(),
         channels,
@@ -698,6 +788,46 @@ pub(crate) async fn team(
         users,
         group_users,
     })
+}
+
+/// The people in the direct and in the group messages of `channels`. Names
+/// the group messages after theirs.
+async fn people(
+    client: &Client,
+    user_id: &str,
+    channels: &mut [Channel],
+) -> Result<(Vec<User>, Vec<User>), ApiError> {
+    let partners: Vec<String> = dm_partners(channels, user_id).collect();
+    // The server cuts a group's name, its members' usernames, at 64
+    // characters, so the members come from the group itself.
+    let groups: Vec<String> = channels
+        .iter()
+        .filter(|channel| channel.kind == "G")
+        .map(|channel| channel.id.clone())
+        .collect();
+    let (users, members) = tokio::try_join!(
+        async {
+            if partners.is_empty() {
+                return Ok(Vec::new());
+            }
+            client.users_by_ids(&partners).await
+        },
+        async {
+            if groups.is_empty() {
+                return Ok(HashMap::new());
+            }
+            client.group_channel_members(&groups).await
+        },
+    )?;
+    for channel in channels.iter_mut().filter(|channel| channel.kind == "G") {
+        if let Some(people) = members.get(&channel.id) {
+            channel.display_name = group_display_name(people);
+        }
+    }
+    let mut group_users: Vec<User> = members.into_values().flatten().collect();
+    group_users.sort_by(|a, b| a.id.cmp(&b.id));
+    group_users.dedup_by(|a, b| a.id == b.id);
+    Ok((users, group_users))
 }
 
 /// A group's name as the server makes it, every member's username sorted
@@ -754,6 +884,57 @@ pub(crate) async fn open_channel(
     });
 }
 
+/// A post and a page of its channel on either side, to jump to it. All three
+/// are asked for at once. With `roots_only` a reply shows as its thread's
+/// root: `known_root` when the caller knows it, else the answer says so and
+/// the pages are asked for again around the root.
+pub(crate) async fn posts_around(
+    client: &Client,
+    channel_id: &str,
+    post_id: String,
+    known_root: Option<String>,
+    roots_only: bool,
+) -> Result<Box<Around>, ApiError> {
+    let around = |id: String| async move {
+        let page = |query: PostsQuery| {
+            let query = query.collapsed_threads(roots_only);
+            async move { client.channel_posts(channel_id, &query).await }
+        };
+        futures_util::future::join3(
+            client.get_post(&id),
+            page(PostsQuery::before(id.clone(), HISTORY_PAGE)),
+            page(PostsQuery::after(id.clone(), HISTORY_PAGE)),
+        )
+        .await
+    };
+    let (target, found) = match known_root {
+        // The reply is asked for too: it may be gone.
+        Some(root_id) => {
+            let (reply, root) =
+                futures_util::future::join(client.get_post(&post_id), around(root_id)).await;
+            (reply?, root)
+        }
+        None => {
+            let (post, before, after) = around(post_id.clone()).await;
+            let post = post?;
+            if roots_only && !post.root_id.is_empty() {
+                let root = around(post.root_id.clone()).await;
+                (post, root)
+            } else {
+                (post.clone(), (Ok(post), before, after))
+            }
+        }
+    };
+    let reply = Some((post_id, target.root_id)).filter(|(_, root_id)| !root_id.is_empty());
+    let (post, before, after) = found;
+    Ok(Box::new(Around {
+        reply,
+        post: post?,
+        before: before?,
+        after: after?,
+    }))
+}
+
 /// A team's followed threads that changed since `since`, page after page, so
 /// that the cursor may move past all of them. Without `since`, the first
 /// page: the list loads the rest as it scrolls.
@@ -806,7 +987,7 @@ pub(crate) struct ResyncPlan {
     pub(crate) teams: Vec<String>,
     /// Each channel's newest post time where `teams` is empty because a
     /// load has just stored it.
-    pub(crate) newest: std::collections::HashMap<String, i64>,
+    pub(crate) newest: HashMap<String, i64>,
     /// The channels on screen, with their `since`.
     pub(crate) open: Vec<(String, Option<i64>)>,
     /// The other cached channels that missed events, with their `since`.
@@ -834,22 +1015,14 @@ pub(crate) async fn resync(client: Client, plan: ResyncPlan, results: UnboundedS
         async { results.send(caught_up.await) }
     }));
     let mut last_post_at = plan.newest;
-    let mut teams = futures_util::stream::iter(plan.teams.into_iter().map(|team_id| {
-        let client = client.clone();
-        let user_id = plan.user_id.clone();
-        async move { (team_id.clone(), team(&client, &user_id, &team_id).await) }
-    }))
-    .buffer_unordered(4);
-    let teams = async {
-        while let Some((team_id, outcome)) = teams.next().await {
-            if let Ok(Loaded::Team { channels, .. }) = &outcome {
-                for channel in channels {
-                    last_post_at.insert(channel.id.clone(), channel.last_post_at);
-                }
+    let teams = teams(&client, &plan.user_id, plan.teams, |loaded| {
+        if let Loaded::Team { channels, .. } = &loaded {
+            for channel in channels {
+                last_post_at.insert(channel.id.clone(), channel.last_post_at);
             }
-            let _ = results.send(outcome.unwrap_or_else(|error| team_failed(team_id, &error, 1)));
         }
-    };
+        let _ = results.send(loaded);
+    });
     tokio::join!(open, teams);
 
     let mut changed: Vec<(i64, String, i64)> = plan

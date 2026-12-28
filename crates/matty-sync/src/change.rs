@@ -8,9 +8,10 @@ use matty_api::models::{
     Channel, ChannelMember, ChannelStats, Draft, FileInfo, Post, Preference, Status, User,
 };
 use matty_api::ws::ConnectionState;
+use matty_model::integrations::Integrations;
+use matty_model::sidebar::{SidebarChannel, SidebarSection, TeamWithUnreads};
+use matty_model::threads::ThreadSummary;
 use matty_store::outbox::Outgoing;
-use matty_store::posts::ThreadSummary;
-use matty_store::sidebar::{SidebarChannel, SidebarSection, TeamWithUnreads};
 
 /// Posts kept in an open channel's snapshot.
 pub const POSTS_WINDOW: usize = 200;
@@ -76,6 +77,17 @@ pub enum ChangeSet {
         older: bool,
         /// The last older page failed, or with no `posts`, the first one.
         failed: bool,
+    },
+    /// A thread the user is about to open
+    /// ([`Command::PrepareThread`](crate::Command::PrepareThread)), as
+    /// [`ChangeSet::Thread`] would bring it.
+    ThreadReady {
+        /// The root post's id.
+        root_id: String,
+        /// The root, then its newest replies.
+        posts: Arc<[Post]>,
+        /// Older replies are on the server and not in `posts`.
+        older: bool,
     },
     /// A team's followed threads changed: the Threads view's list.
     ThreadList {
@@ -713,7 +725,7 @@ pub enum ChangeSet {
     LinkResolved {
         /// What was asked.
         query: LinkQuery,
-        /// The channel (for a post, the post's channel) or the user.
+        /// The channel, the post's place, or the user.
         answer: Option<LinkAnswer>,
     },
     /// A channel's bookmarks changed, or were read from the cache when it
@@ -757,35 +769,6 @@ pub enum ChangeSet {
     },
 }
 
-/// A team's integrations as the server sent them.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Integrations {
-    /// The team.
-    pub team_id: String,
-    /// Its incoming webhooks, oldest first.
-    pub hooks: Arc<[matty_api::models::IncomingWebhook]>,
-    /// Its custom slash commands, oldest first.
-    pub commands: Arc<[matty_api::models::CustomCommand]>,
-    /// Its outgoing webhooks, oldest first (#1073).
-    pub outgoing: Arc<[matty_api::models::OutgoingWebhook]>,
-    /// The bot accounts the user may see, disabled ones too (#1075).
-    pub bots: Arc<[matty_api::models::Bot]>,
-    /// The OAuth 2.0 applications the user may manage.
-    pub apps: Arc<[matty_api::models::OAuthApp]>,
-    /// The team's outgoing OAuth connections.
-    pub connections: Arc<[matty_api::models::OutgoingOAuthConnection]>,
-    /// The id of the webhook or command just made, so its URL or
-    /// token can be shown.
-    pub created: Option<String>,
-    /// A bot token just made, shown once (#1075).
-    pub secret: Option<String>,
-    /// The connection just checked works (#1317).
-    pub validated: bool,
-    /// Why some of the lists did not load, when asking again may help; each
-    /// of those then holds only what a change just made.
-    pub failed: Option<String>,
-}
-
 /// Something a link names that the app cannot find on its own (#85, #103).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LinkQuery {
@@ -814,6 +797,14 @@ pub enum LinkQuery {
 pub enum LinkAnswer {
     /// The channel, whether or not the user is a member.
     Channel(Arc<Channel>),
+    /// Where a post is.
+    Post {
+        /// Its channel, whether or not the user is a member.
+        channel: Arc<Channel>,
+        /// The first message of the thread it replies in; empty for a post
+        /// that is not a reply.
+        root_id: String,
+    },
     /// The person.
     User(Arc<User>),
 }

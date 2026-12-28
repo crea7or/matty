@@ -7,6 +7,7 @@ import '../frb_generated.dart';
 import 'commands.dart';
 import 'details.dart';
 import 'groups.dart';
+import 'hooks.dart';
 import 'integrations.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
@@ -1202,6 +1203,10 @@ sealed class CoreEvent with _$CoreEvent {
 
     /// It shows nothing until the user has multi-factor authentication.
     required bool needsMfa,
+
+    /// A proxy in front of it wants another authentication secret than
+    /// the account has.
+    required bool needsSecret,
   }) = CoreEvent_Connection;
 
   /// The account was signed out. Nothing follows.
@@ -1495,6 +1500,30 @@ sealed class CoreEvent with _$CoreEvent {
     /// The groups, by name.
     required List<GroupRow> rows,
   }) = CoreEvent_Groups;
+
+  /// A team's integrations, after `load_integrations` or a change.
+  const factory CoreEvent.integrations({
+    /// The team.
+    required String teamId,
+
+    /// The kinds the server has on.
+    required List<IntegrationList> lists,
+
+    /// Why some of them did not load.
+    String? problem,
+
+    /// What the change made, if anything. It is not sent again.
+    IntegrationMade? made,
+
+    /// The number of the change it answers, or 0.
+    required int number,
+  }) = CoreEvent_Integrations;
+
+  /// A change to an integration failed. `Failed` says why.
+  const factory CoreEvent.integrationNotChanged({
+    /// The change's number.
+    required int number,
+  }) = CoreEvent_IntegrationNotChanged;
 
   /// The teams the user can join, after `browse_teams`.
   const factory CoreEvent.joinableTeams({
@@ -3659,6 +3688,9 @@ class TeamRights {
   /// Make user groups, on the whole server.
   final bool createGroups;
 
+  /// Manage its integrations.
+  final bool integrate;
+
   const TeamRights({
     required this.browse,
     required this.createPublic,
@@ -3669,6 +3701,7 @@ class TeamRights {
     required this.createTeams,
     required this.leave,
     required this.createGroups,
+    required this.integrate,
   });
 
   @override
@@ -3681,7 +3714,8 @@ class TeamRights {
       joinTeams.hashCode ^
       createTeams.hashCode ^
       leave.hashCode ^
-      createGroups.hashCode;
+      createGroups.hashCode ^
+      integrate.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -3696,7 +3730,8 @@ class TeamRights {
           joinTeams == other.joinTeams &&
           createTeams == other.createTeams &&
           leave == other.leave &&
-          createGroups == other.createGroups;
+          createGroups == other.createGroups &&
+          integrate == other.integrate;
 }
 
 /// A team the user can switch to.

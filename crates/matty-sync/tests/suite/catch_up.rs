@@ -525,7 +525,7 @@ async fn time_ktalk_creates_one_server_post_and_opens_its_join_link() {
     }))
     .unwrap();
     town.live(card.clone()).await;
-    let meeting = matty_sync::meetings::KTalkMeeting::from_post(&card).unwrap();
+    let meeting = matty_model::meetings::KTalkMeeting::from_post(&card).unwrap();
     assert_eq!(meeting.topic(), "Fixture meeting");
     assert_eq!(
         meeting.browser_url(0).as_str(),
@@ -535,7 +535,7 @@ async fn time_ktalk_creates_one_server_post_and_opens_its_join_link() {
         "meeting_link".into(),
         json!("https://ktalk.ru.example/fixture-room"),
     );
-    assert!(matty_sync::meetings::KTalkMeeting::from_post(&card).is_none());
+    assert!(matty_model::meetings::KTalkMeeting::from_post(&card).is_none());
 
     town.quit(sync, changes).await;
     town.api.verify().await;

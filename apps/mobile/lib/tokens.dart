@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -33,40 +32,18 @@ class _TokensScreenState extends State<TokensScreen> with Waits {
     if (sure) rust.deleteToken(id: token.id);
   }
 
-  void _show(AccessToken token) => showModalBottomSheet<void>(
-    context: context,
-    useSafeArea: true,
-    isScrollControlled: true,
-    sheetAnimationStyle: MediaQuery.reduceMotionOf(context) ? .noAnimation : null,
-    builder: (sheet) => SafeArea(
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: .min,
-          children: [
-            const SheetHandle(),
-            ListTile(title: Text(_name(token)), subtitle: Text('Token ID: ${token.id}')),
-            const Divider(),
-            SheetAction(
-              token.active ? LucideIcons.circleOff : LucideIcons.circleCheck,
-              token.active ? 'Turn off' : 'Turn on',
-              onTap: () {
-                Navigator.pop(sheet);
-                rust.setTokenActive(id: token.id, active: !token.active);
-              },
-            ),
-            SheetAction(
-              LucideIcons.trash2,
-              'Delete',
-              danger: true,
-              onTap: () {
-                Navigator.pop(sheet);
-                _delete(token);
-              },
-            ),
-          ],
-        ),
+  void _show(AccessToken token) => showActions(
+    context,
+    _name(token),
+    about: 'Token ID: ${token.id}',
+    [
+      (
+        token.active ? LucideIcons.circleOff : LucideIcons.circleCheck,
+        token.active ? 'Turn off' : 'Turn on',
+        () => rust.setTokenActive(id: token.id, active: !token.active),
       ),
-    ),
+    ],
+    last: ('Delete', () => _delete(token)),
   );
 
   @override
@@ -151,11 +128,6 @@ class _NewTokenScreenState extends State<NewTokenScreen> {
     setState(() => _busy = true);
   }
 
-  void _copy(String token) {
-    Clipboard.setData(ClipboardData(text: token));
-    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Token copied.')));
-  }
-
   @override
   Widget build(BuildContext context) => Screen(
     appBar: AppBar(titleSpacing: 0, title: const Text('Create token'), bottom: const BarLine()),
@@ -178,17 +150,10 @@ class _NewTokenScreenState extends State<NewTokenScreen> {
               MainButton('Create', busy: _busy, onPressed: _create),
             ],
             final token => [
-              const Text('Copy this token now. You won’t be able to see it again.'),
-              Container(
-                padding: const .all(14),
-                decoration: BoxDecoration(
-                  color: ColorScheme.of(context).surfaceContainer,
-                  borderRadius: .circular(10),
-                ),
-                child: Text(token, style: TextTheme.of(context).bodyLarge),
+              ShownOnce(
+                'Copy this token now. You won’t be able to see it again.',
+                values: {'Token': token},
               ),
-              FilledButton(onPressed: () => _copy(token), child: const Text('Copy token')),
-              TextButton(onPressed: () => Navigator.pop(context), child: const Text('Done')),
             ],
           },
         ),

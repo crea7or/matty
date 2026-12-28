@@ -8,7 +8,8 @@ use crate::events::cache;
 use std::path::Path;
 use std::time::Duration;
 
-use matty_store::sidebar::{self, UnreadMode};
+use matty_model::sidebar::UnreadMode;
+use matty_store::sidebar;
 use matty_store::{Store, posts};
 use matty_sync::{ChangeSet, Command, Connection};
 use serde_json::{Value, json};
@@ -124,6 +125,18 @@ fn loaded(change: &ChangeSet) -> bool {
 
 fn open(dir: &Path) -> Store {
     Store::open(&dir.join("account.sqlite")).unwrap()
+}
+
+/// Missed and waiting messages go once the account is loaded.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_list_of_emoji_does_not_hold_up_the_account() {
+    let slow =
+        request("GET", "emoji").respond_with(ok(json!([])).set_delay(Duration::from_secs(60)));
+    let server = server_with(Duration::ZERO, Some(slow)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (_sync, changes) = spawned_over(open(dir.path()), &server);
+    until(&changes, loaded).await;
+    assert_eq!(times_asked(&server, "emoji").await, 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -349,4 +362,92 @@ async fn a_required_mfa_setup_comes_before_the_user_it_is_for() {
     .await;
     let required = |c: &ChangeSet| matches!(c, ChangeSet::Connection(Connection::MfaRequired));
     assert!(seen.iter().any(required), "{seen:#?}");
+}
+
+/// [`server`] as Mattermost answers for every team at once: with a direct
+/// message, whose person comes from `users/ids`, and an archived channel.
+async fn server_together(channels: Value, members: Value) -> MockServer {
+    let server = server(Duration::ZERO).await;
+    for mock in [
+        get("users/me/channels", channels),
+        get(&format!("users/{ME}/channel_members"), members),
+        request("POST", "users/ids").respond_with(ok(json!([{"id": "ada", "username": "ada"}]))),
+    ] {
+        mock.mount(&server).await;
+    }
+    server
+}
+
+fn everywhere() -> Value {
+    let mut direct = channel("dm", "", 2);
+    direct["type"] = "D".into();
+    direct["name"] = format!("ada__{ME}").into();
+    json!([
+        channel("a", "t1", 10),
+        channel("b", "t1", 4),
+        channel("c", "t2", 3),
+        direct
+    ])
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn teams_load_in_one_go_with_direct_messages_once() {
+    let members = json!([
+        member("a", 7, 2),
+        member("b", 4, 0),
+        member("c", 0, 1),
+        member("dm", 1, 1),
+        member("archived", 1, 0)
+    ]);
+    let server = server_together(everywhere(), members).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (sync, changes) = spawned_over(open(dir.path()), &server);
+    until(&changes, loaded).await;
+    for path in ["users/me/channels", "users/ids"] {
+        assert_eq!(times_asked(&server, path).await, 1, "{path}");
+    }
+    for path in ["users/me/teams/t1/channels", "users/me/teams/t2/channels"] {
+        assert_eq!(times_asked(&server, path).await, 0, "{path}");
+    }
+    drop(sync);
+
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let store = open(dir.path());
+    let unread = |team: &str| -> Vec<(String, i64, i64)> {
+        let sections =
+            sidebar::sidebar_snapshot(store.conn(), team, ME, UnreadMode::AllPosts).unwrap();
+        let mut channels: Vec<_> = (sections.iter())
+            .flat_map(|section| &section.channels)
+            .map(|c| (c.id.clone(), c.unreads.messages, c.unreads.mentions))
+            .collect();
+        channels.sort();
+        channels
+    };
+    assert_eq!(unread("t1"), [("a".into(), 3, 2), ("b".into(), 0, 0)]);
+    assert_eq!(unread("t2"), [("c".into(), 3, 1)]);
+    let direct: i64 = store
+        .conn()
+        .query_row(
+            "SELECT count(*) FROM channels ch JOIN channel_members m ON m.channel_id = ch.id
+             JOIN users u ON u.id = 'ada' WHERE ch.id = 'dm'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(direct, 1);
+}
+
+/// The user left a channel between two pages, so a membership moved to the
+/// page before and was missed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missed_membership_loads_the_teams_one_by_one() {
+    let members = json!([member("a", 7, 2), member("c", 0, 1), member("dm", 1, 1)]);
+    let server = server_together(everywhere(), members).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (_sync, changes) = spawned_over(open(dir.path()), &server);
+    until(&changes, loaded).await;
+    for team in ["t1", "t2"] {
+        let path = format!("users/me/teams/{team}/channels");
+        assert_eq!(times_asked(&server, &path).await, 1, "{path}");
+    }
 }

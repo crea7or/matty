@@ -513,7 +513,7 @@ pub fn on_site(host: &str, site: &str) -> bool {
 /// The lowercase host of a web link, without a leading `www.`, which
 /// names the site its previews are muted by.
 pub fn preview_host(url: &str) -> Option<String> {
-    matty_sync::links::web_host(url).filter(|host| !host.is_empty())
+    matty_model::links::web_host(url).filter(|host| !host.is_empty())
 }
 
 impl LinkRule {
@@ -653,6 +653,8 @@ settings! {
     window: Option<WindowGeometry>, local;
     sidebar_width: f32 = SIDEBAR_DEFAULT;
     right_pane_width: f32 = RIGHT_PANE_DEFAULT;
+    /// The Threads view's list column, before the zoom.
+    threads_list_width: f32 = crate::style::metrics::THREADS_LIST_WIDTH;
     theme: ThemeChoice;
     /// One of Matty's presets or the account's Mattermost theme (#214).
     theme_source: ThemeSource;
@@ -1517,6 +1519,12 @@ impl Settings {
             RIGHT_PANE_MAX,
             RIGHT_PANE_DEFAULT,
         );
+        self.threads_list_width = clamp(
+            self.threads_list_width,
+            crate::style::metrics::THREADS_LIST_MIN,
+            f32::MAX,
+            crate::style::metrics::THREADS_LIST_WIDTH,
+        );
         self.text_scale = clamp(self.text_scale, 0.8, 1.5, 1.);
         self.zoom = clamp(self.zoom, ZOOM_MIN, ZOOM_MAX, 1.);
         for split in &mut self.splits {
@@ -2075,7 +2083,7 @@ const KEEP_FOLLOWED: usize = 200;
 impl Settings {
     /// Notes the people `text` mentions on `account` as the newest (#1892).
     pub fn note_mentions(&mut self, account: &str, text: &str) {
-        for name in matty_sync::acknowledgements::mentioned_usernames(text) {
+        for name in matty_model::acknowledgements::mentioned_usernames(text) {
             if matches!(name.as_str(), "here" | "channel" | "all") {
                 continue;
             }

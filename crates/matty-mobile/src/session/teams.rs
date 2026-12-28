@@ -6,11 +6,11 @@ use std::collections::HashSet;
 use matty_api::InviteOutcome;
 use matty_api::capabilities::ServerCapabilities;
 use matty_api::models::{Team, User};
-use matty_sync::invites::{self, InviteLink, email_list};
-use matty_sync::teams::{normalize_domains, team_handle};
-use matty_sync::{Command, Picture, Request, TeamWithUnreads};
+use matty_model::invites::{self, InviteLink, email_list};
+use matty_model::sidebar::TeamWithUnreads;
+use matty_model::teams::{normalize_domains, team_handle};
+use matty_sync::{Command, Picture, Request};
 
-use super::sections::is_unread;
 use super::{Session, State, lock};
 use crate::api::rows::{ChannelRow, CoreEvent, TeamRights};
 use crate::api::teams::{JoinableTeam, TeamAbout};
@@ -149,7 +149,7 @@ impl Session {
             let listed = state.listed_sections();
             let channels = listed.iter().flat_map(|section| &section.channels);
             let unread: Vec<String> = channels
-                .filter(|channel| is_unread(channel))
+                .filter(|channel| channel.unreads.is_unread())
                 .map(|channel| channel.id.clone())
                 .collect();
             (state.team.clone(), unread)
@@ -164,8 +164,7 @@ impl State {
         let allow = |permission: &str| self.roles.allow_in_team(&self.team, permission);
         // What few people may do shows once it is known that they may, so that
         // it does not come and go.
-        let surely =
-            |permission: &str| self.roles.is_known_in_team(&self.team) && allow(permission);
+        let surely = |permission: &str| self.roles.grant_in_team(&self.team, permission);
         let rules = &self.team_rules;
         let is_primary = rules
             .primary
@@ -184,6 +183,7 @@ impl State {
                 && surely("create_team"),
             leave: !self.demo && rules.known && !is_primary,
             create_groups: self.groups.can_create,
+            integrate: self.may_integrate(),
         }
     }
 

@@ -17,8 +17,8 @@ use gpui_kit::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
-
-use matty_sync::search_terms::{self, DatePreset, Naming, with_date};
+use matty_model::file_kinds::FileKind as Kind;
+use matty_model::search_terms::{self, DatePreset, Naming, with_date};
 
 use crate::actions::{self, CloseRightPane};
 use crate::attachments::SendGate;
@@ -254,30 +254,19 @@ choices! {
 }
 
 impl FileKind {
-    /// Whether a file named `name` is of this kind, by its extension, with
-    /// Mattermost's lists of extensions per kind.
+    /// Whether a file named `name` is of this kind.
     fn matches(self, name: &str) -> bool {
-        let extension = std::path::Path::new(name)
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .map(str::to_ascii_lowercase)
-            .unwrap_or_default();
-        let listed: &[&str] = match self {
+        let kind = match self {
             Self::All => return true,
-            Self::Documents => &["doc", "docx", "odt", "pdf", "txt", "rtf", "md"],
-            Self::Spreadsheets => &["xls", "xlsx", "ods", "csv"],
-            Self::Presentations => &["ppt", "pptx", "odp", "key"],
-            Self::Code => {
-                return crate::file_preview::language(std::path::Path::new(name))
-                    .is_some_and(|language| !language.is_empty() && language != "markdown");
-            }
-            Self::Images => &[
-                "png", "jpg", "jpeg", "gif", "bmp", "webp", "svg", "heic", "tif", "tiff",
-            ],
-            Self::Audio => &["mp3", "m4a", "wav", "ogg", "flac", "aac"],
-            Self::Video => &["mp4", "mov", "webm", "avi", "mkv", "m4v"],
+            Self::Documents => Kind::Document,
+            Self::Spreadsheets => Kind::Spreadsheet,
+            Self::Presentations => Kind::Presentation,
+            Self::Code => Kind::Code,
+            Self::Images => Kind::Image,
+            Self::Audio => Kind::Audio,
+            Self::Video => Kind::Video,
         };
-        listed.contains(&extension.as_str())
+        kind.holds(name)
     }
 }
 
@@ -3080,7 +3069,8 @@ impl RightPaneView {
             return;
         }
         let Some(row) = self.row_of(&post) else {
-            return;
+            // Further up than what is loaded: page by page until it comes.
+            return self.request_older(cx);
         };
         self.pending_jump = None;
         self.flash_row(row, cx);
@@ -7972,7 +7962,7 @@ fn without_muted(
 /// A mention list name from a channel's name (#1751): lowercase
 /// letters, digits and dashes, as Settings takes them.
 fn list_name(channel: &str) -> String {
-    let mut name = matty_sync::groups::handle_for(&channel.replace(['.', '_'], "-"));
+    let mut name = matty_model::groups::handle_for(&channel.replace(['.', '_'], "-"));
     name.truncate(22);
     match name.trim_end_matches('-') {
         "" => "people".to_string(), // i18n-ignore
@@ -9119,6 +9109,29 @@ mod tests {
             *events.borrow(),
             [RightPaneEvent::LoadOlderReplies("root".into())]
         );
+    }
+
+    /// A link to a reply further up than the loaded ones asks for older
+    /// pages until the reply comes, then goes to it.
+    #[gpui_kit::test]
+    fn a_jump_to_a_reply_not_loaded_asks_for_older_ones(cx: &mut TestAppContext) {
+        let (view, events, cx) = pane(cx);
+        view.update(cx, |pane, cx| {
+            pane.set_thread(thread(40..50, true, false), cx);
+            pane.jump_to("root".into(), "r5".into(), cx);
+        });
+        let asked = [RightPaneEvent::LoadOlderReplies("root".into())];
+        assert_eq!(*events.borrow(), asked);
+        events.borrow_mut().clear();
+        view.update(cx, |pane, cx| {
+            pane.set_thread(thread(20..50, true, false), cx)
+        });
+        assert_eq!(*events.borrow(), asked, "not in that page: the next one");
+        view.update(cx, |pane, cx| {
+            pane.set_thread(thread(0..50, false, false), cx);
+            assert_eq!(pane.pending_jump, None);
+            assert_eq!(pane.permalink.as_deref(), Some("r5"));
+        });
     }
 
     /// A thread that did not load says so and is asked for again.

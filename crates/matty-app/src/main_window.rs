@@ -51,10 +51,12 @@ use crate::hidden_users::HiddenUsers;
 use crate::integrations::IntegrationsView;
 use crate::interactive_dialog::InteractiveDialogView;
 use crate::later::Later as _;
-use crate::links::JoinOffer;
-use crate::live::{AccessTokens, Arrival, ChannelUpdate, Live, RefusedIn, ResetStatus, Update};
+use crate::links::{JoinOffer, LinkedPost};
+use crate::live::{
+    AccessTokens, Arrival, ChannelUpdate, CheckFailure, Live, RefusedIn, ResetStatus, Update,
+};
 use crate::login::{
-    Answered, LoginEvent, LoginModel, LoginStep, LoginView, SignInFailure, SignInMethods,
+    Answered, ErrorAt, LoginEvent, LoginModel, LoginStep, LoginView, SignInFailure, SignInMethods,
     SsoProvider,
 };
 use crate::memos::{Memo, MemoDialog};
@@ -70,6 +72,7 @@ use crate::right_pane::{ListedPost, RightPaneContent, RightPaneEvent, RightPaneV
 use crate::saved_done::SavedDone;
 use crate::saved_replies::SavedReplies;
 use crate::scheduled::Scheduled;
+use crate::secrets::{Saved, Session};
 use crate::security::SecurityView;
 use crate::self_note::{SelfNote, SelfNoteEvent};
 use crate::server_links::PendingPage;
@@ -170,6 +173,9 @@ const LOG_LEVELS: [(LogLevel, &str, &str); 5] = [
 pub enum ConnectionState {
     #[default]
     Online,
+    /// A proxy in front of the server wants its authentication secret, or a
+    /// newer one than Matty has.
+    NeedsSecret,
     /// Trying again on its own; `attempt` counts from 1.
     Reconnecting { attempt: u32 },
     /// Gave up until asked; cached content stays usable.
@@ -177,8 +183,18 @@ pub enum ConnectionState {
     /// The server answers, but the account has not loaded from it; sync
     /// tries again on its own.
     LoadFailed,
+    /// The credential store has not handed out the session yet, perhaps
+    /// because it asks for its password first.
+    Locked,
     /// The web demo's sample workspace: no server, nothing leaves the page.
     Demo,
+}
+
+impl ConnectionState {
+    /// Whether what needs the server is refused, not tried.
+    pub(crate) fn is_offline(&self) -> bool {
+        matches!(self, Self::Offline | Self::Locked | Self::NeedsSecret)
+    }
 }
 
 /// The main window's toasts, for an Undo offered from code that has no
@@ -279,7 +295,9 @@ const BANNER_SHOWN_AT_LEAST: Duration = Duration::from_secs(1);
 fn banner_grace(state: &ConnectionState) -> Duration {
     match state {
         ConnectionState::Online | ConnectionState::Demo => Duration::ZERO,
-        ConnectionState::Offline => OFFLINE_GRACE,
+        ConnectionState::Offline | ConnectionState::Locked | ConnectionState::NeedsSecret => {
+            OFFLINE_GRACE
+        }
         ConnectionState::Reconnecting { .. } | ConnectionState::LoadFailed => RECONNECTING_GRACE,
     }
 }
@@ -302,6 +320,8 @@ fn banner_text(state: &ConnectionState) -> Option<(SharedString, bool)> {
             true,
         ),
         ConnectionState::LoadFailed => (t!("offline-load-failed"), true),
+        ConnectionState::Locked => (t!("offline-locked"), false),
+        ConnectionState::NeedsSecret => (t!("offline-needs-secret"), true),
         ConnectionState::Demo if cfg!(target_family = "wasm") => (
             "This is a demo workspace with sample data. Nothing you do here leaves your browser."
                 .into(),
@@ -536,6 +556,8 @@ pub struct MainWindow {
     notify_props: Option<HashMap<String, String>>,
     /// The server was told this device's time zone this session (#1016).
     zone_checked: bool,
+    /// The shown server's account came from the server, not only the cache.
+    account_loaded: bool,
     /// A test notification was asked for this session.
     test_notification_sent: bool,
     /// Whether the user may choose collapsed reply threads, and whether
@@ -576,6 +598,9 @@ pub struct MainWindow {
     joining: Option<SharedString>,
     /// "Leave {team}?" from a team tab's menu, for the team in `leaving`.
     leave_team_dialog: DialogHandle,
+    /// The shown server's authentication secret, from the banner.
+    secret_dialog: DialogHandle,
+    secret_field: settings_view::NameField,
     leaving: Option<(SharedString, SharedString)>,
     new_message: Entity<NewMessageView>,
     create_channel: Entity<CreateChannelView>,
@@ -755,6 +780,8 @@ pub struct MainWindow {
     triage_on_load: Option<Step>,
     /// The server the sign-in card checked, for its next step.
     login_server: Option<String>,
+    /// The authentication secret that server let Matty through with.
+    login_secret: Option<String>,
     /// The browser sign-in the card waits on (#75).
     sso: Option<sso::PendingSso>,
     /// The sign-in the server is answering; dropping it cancels.
@@ -840,7 +867,7 @@ pub struct MainWindow {
     moving_mine: Vec<MovingMine>,
     link_join_offer: Option<JoinOffer>,
     /// A permalink's post to show once its channel, just joined, opens.
-    link_jump: Option<(SharedString, SharedString)>,
+    link_jump: Option<(SharedString, LinkedPost)>,
     sidebar_shown: bool,
 }
 
@@ -1176,7 +1203,7 @@ impl MainWindow {
                 AccountEvent::SetPresence(presence, dnd_end) => {
                     this.change_status(
                         || Request::SetStatus {
-                            status: live::status(*presence).into(),
+                            status: presence.server_name().into(),
                             dnd_end_time: *dnd_end,
                         },
                         cx,
@@ -1595,6 +1622,7 @@ impl MainWindow {
             shown_notifications: app_badge::ShownNotifications::default(),
             notify_props: preview_props,
             zone_checked: false,
+            account_loaded: false,
             test_notification_sent: false,
             expired_behind_card: false,
             collapsed_threads: preview::enabled().then_some((true, true)),
@@ -1615,6 +1643,8 @@ impl MainWindow {
             group_editor,
             joining: None,
             leave_team_dialog: DialogHandle::new(false),
+            secret_dialog: DialogHandle::new(false),
+            secret_field: settings_view::NameField::masked(),
             leaving: Default::default(),
             new_message,
             create_channel,
@@ -1737,6 +1767,7 @@ impl MainWindow {
             link_join_offer: None,
             link_jump: None,
             login_server: None,
+            login_secret: None,
             sso: None,
             signing_in: None,
             sidebar_shown: false,
@@ -2275,6 +2306,7 @@ impl MainWindow {
         self.mfa_setup = false;
         gifs::reset(cx);
         self.zone_checked = false;
+        self.account_loaded = false;
         self.cache_limit_sent = None;
         self.send_cache_limit(cx);
         self.account.update(cx, |view, cx| {
@@ -2753,7 +2785,7 @@ impl MainWindow {
         let Some(live) = &self.live else {
             return;
         };
-        if self.connection == ConnectionState::Offline || live.is_offline() {
+        if self.connection.is_offline() || live.is_offline() {
             self.self_note.update(cx, |note, cx| {
                 note.hold(crate::self_note::Held::Offline, cx)
             });
@@ -2855,7 +2887,7 @@ impl MainWindow {
         let Some(live) = &self.live else {
             return;
         };
-        if self.connection == ConnectionState::Offline || live.is_offline() {
+        if self.connection.is_offline() || live.is_offline() {
             self.push_error(t!("switcher-send-offline").to_string(), cx);
             return;
         }
@@ -4262,6 +4294,7 @@ impl MainWindow {
             None => {}
         }
         if let Some(loading) = update.account_loading.take() {
+            self.account_loaded |= !loading;
             self.account
                 .update(cx, |account, cx| account.set_loading(loading, cx));
         }
@@ -4352,13 +4385,14 @@ impl MainWindow {
         self.send_device_zone();
     }
 
-    /// Tells the server this device's time zone once the user is known,
-    /// unless they picked one by hand, as the official clients do (#1016):
-    /// others see the user's local time from it.
+    /// Tells the server this device's time zone once the account has loaded
+    /// and the user is known, unless they picked one by hand, as the
+    /// official clients do (#1016): others see the user's local time from it.
     fn send_device_zone(&mut self) {
         // The demo has no server to tell, and one that waits for the user to
-        // set up multi-factor authentication refuses. Either would toast.
-        if self.zone_checked || self.mfa_setup || crate::demo() {
+        // set up multi-factor authentication refuses. With only the cache,
+        // sync refuses for it. Each would toast.
+        if self.zone_checked || !self.account_loaded || self.mfa_setup || crate::demo() {
             return;
         }
         let Some(live) = &self.live else {
@@ -4411,9 +4445,22 @@ impl MainWindow {
                 }
                 this.login_server = Some(url.clone());
                 let url = url.clone();
+                // Signing in again needs the secret saved for the server.
+                let saved = match view.read(cx).secret(cx) {
+                    Some(typed) => Saved::Now(Some(typed)),
+                    None => (settings::get(cx).servers.iter())
+                        .find(|account| account.server == url)
+                        .map_or(Saved::Now(None), secrets::load_preauth),
+                };
                 let view = view.downgrade();
-                cx.spawn_in(window, async move |_, cx| {
-                    let checked = live::check_server(url.clone()).await;
+                cx.spawn_in(window, async move |this, cx| {
+                    let secret = saved.wait().await;
+                    let checked = live::check_server(url.clone(), secret.clone()).await;
+                    let _ = this.update(cx, |this, _| {
+                        if this.login_server.as_ref() == Some(&url) {
+                            this.login_secret = secret.filter(|_| checked.is_ok());
+                        }
+                    });
                     let _ = view.update_in(cx, |view, window, cx| {
                         let mut model = view.model().clone();
                         model.busy = false;
@@ -4429,7 +4476,15 @@ impl MainWindow {
                                 });
                                 model.error = None;
                             }
-                            Err(error) => model.error = Some(error.into()),
+                            Err(CheckFailure::Secret(error)) => {
+                                model.error = Some(error);
+                                model.error_at = if cfg!(target_family = "wasm") {
+                                    ErrorAt::Form
+                                } else {
+                                    ErrorAt::Secret
+                                };
+                            }
+                            Err(CheckFailure::Message(error)) => model.error = Some(error.into()),
                         }
                         view.set_model(model, window, cx);
                     });
@@ -4450,12 +4505,17 @@ impl MainWindow {
             }
             LoginEvent::SignIn(sign_in) => {
                 model.busy = true;
-                let signing_in = live::sign_in(server.clone(), sign_in.clone());
+                let signing_in =
+                    live::sign_in(server.clone(), this.login_secret.clone(), sign_in.clone());
                 this.finish_sign_in(server, signing_in, view, window, cx);
             }
             LoginEvent::Token(token) => {
                 model.busy = true;
-                let signing_in = live::sign_in_with_token(server.clone(), token.clone());
+                let signing_in = live::sign_in_with_token(
+                    server.clone(),
+                    this.login_secret.clone(),
+                    token.clone(),
+                );
                 this.finish_sign_in(server, signing_in, view, window, cx);
             }
             LoginEvent::Sso(provider) => {
@@ -4500,8 +4560,15 @@ impl MainWindow {
             let _ = this.update_in(cx, |this, window, cx| match signed_in {
                 Ok(session) => {
                     let account = live::saved_account(&server, &session.user);
+                    this.watches.unlocked(&account.data_key());
                     if let Some(token) = session.client.token_value() {
-                        secrets::save(&account, token);
+                        secrets::save(
+                            &account,
+                            Session {
+                                token: token.to_owned(),
+                                preauth: this.login_secret.take(),
+                            },
+                        );
                     }
                     settings::change(cx, |s| s.sign_in_server(account.clone()));
                     this.start_live(&account, window, cx);
@@ -4622,10 +4689,8 @@ impl MainWindow {
             } else {
                 clicked.post_id.into()
             };
-            self.jump_in_channel(root.clone(), window, cx);
-            self.open_thread(root.clone(), cx);
-            self.right_pane
-                .update(cx, |pane, cx| pane.jump_to(root, post, cx));
+            let root = Some(root);
+            self.jump_to_linked(LinkedPost { id: post, root }, window, cx);
         } else if !clicked.post_id.is_empty() {
             self.jump_in_channel(clicked.post_id.into(), window, cx);
         }
@@ -5697,6 +5762,18 @@ impl MainWindow {
     fn jump_in_channel(&mut self, post: SharedString, window: &mut Window, cx: &mut Context<Self>) {
         self.end_pending_open(window, cx);
         self.channel.update(cx, |view, cx| view.jump_to(post, cx));
+    }
+
+    /// [`Self::jump_in_channel`], with a reply's thread opened at it.
+    fn jump_to_linked(&mut self, post: LinkedPost, window: &mut Window, cx: &mut Context<Self>) {
+        let LinkedPost { id, root } = post;
+        let Some(root) = root else {
+            return self.jump_in_channel(id, window, cx);
+        };
+        self.jump_in_channel(root.clone(), window, cx);
+        self.open_thread(root.clone(), cx);
+        self.right_pane
+            .update(cx, |pane, cx| pane.jump_to(root, id, cx));
     }
 
     /// The channel the channel view shows, whose messages and composer are
@@ -6909,7 +6986,7 @@ impl MainWindow {
             }
         }
         if let Some(account) = &account {
-            secrets::delete(account);
+            secrets::forget(account);
         }
         // Signing out forgets the server along with its cache (#206).
         settings::change(cx, |s| {
@@ -6976,6 +7053,12 @@ impl MainWindow {
         if let Some(account) = &account {
             secrets::delete(account);
         }
+        self.sign_in_again(window, cx);
+    }
+
+    /// Asks to sign in to the shown server again, in the window's place.
+    fn sign_in_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let account = settings::get(cx).account.clone();
         self.live = None;
         self.forget_server_about(cx);
         cx.set_global(MuteExpiries::default());
@@ -7039,7 +7122,7 @@ impl MainWindow {
             }
             self.connection = state;
             let away = self.connection != ConnectionState::Online;
-            let offline = self.connection == ConnectionState::Offline;
+            let offline = self.connection.is_offline();
             self.channel.update(cx, |view, cx| {
                 view.set_away(away, cx);
                 view.set_offline(offline);
@@ -7396,18 +7479,34 @@ impl MainWindow {
                         .child("Connect your server"),
                 )
             })
-            .when(offline, |row| {
+            .when(matches!(state, ConnectionState::NeedsSecret), |row| {
                 row.child(
-                    Button::new("banner.retry")
+                    Button::new("banner.secret")
                         .variant(ButtonVariant::Ghost)
                         .size(ButtonSize::Xs)
                         .flex_shrink_0()
-                        .aria_label("Retry now")
                         .text_color(theme.colors.destructive)
-                        .on_click(cx.listener(|this, _, _, cx| this.retry_connection(cx)))
-                        .child("Retry now"),
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.secret_dialog.open(window, cx);
+                        }))
+                        .label(t!("offline-enter-secret")),
                 )
-            });
+            })
+            .when(
+                offline && !matches!(state, ConnectionState::NeedsSecret),
+                |row| {
+                    row.child(
+                        Button::new("banner.retry")
+                            .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Xs)
+                            .flex_shrink_0()
+                            .aria_label("Retry now")
+                            .text_color(theme.colors.destructive)
+                            .on_click(cx.listener(|this, _, _, cx| this.retry_connection(cx)))
+                            .child("Retry now"),
+                    )
+                },
+            );
         // While the strip animates, keep the toggle clear until the
         // bottom of the traffic lights is above the navigation row.
         if height >= (metrics::TITLE_BAR_HEIGHT + 16.) / 2. {
@@ -7495,7 +7594,7 @@ impl MainWindow {
         let Some(since) = since else {
             return;
         };
-        if self.connection == ConnectionState::Offline {
+        if self.connection.is_offline() {
             return;
         }
         let name = self.channel_name(&id, cx);
@@ -9597,10 +9696,11 @@ impl MainWindow {
     fn open_permalink(
         &mut self,
         channel: SharedString,
-        post: SharedString,
+        post: impl Into<LinkedPost>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let post = post.into();
         let member = self
             .live
             .as_ref()
@@ -9609,9 +9709,9 @@ impl MainWindow {
             self.open_at(channel, Some(post), window, cx);
         } else {
             let query = LinkQuery::Post {
-                post_id: post.to_string(),
+                post_id: post.id.to_string(),
             };
-            self.resolve_link(query, Some(post), window, cx);
+            self.resolve_link(query, Some(post.id), window, cx);
         }
     }
 
@@ -9640,6 +9740,7 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let post = post.map(LinkedPost::from);
         let rows: Vec<ChannelRow> = self.sidebar.read(cx).model().rows().cloned().collect();
         let found = match &query {
             LinkQuery::Post { post_id } => rows
@@ -9687,6 +9788,16 @@ impl MainWindow {
         let Some(live) = &self.live else {
             return;
         };
+        // With collapsed reply threads the channel shows no replies.
+        let root = match &answer {
+            Some(LinkAnswer::Post { root_id, .. })
+                if !root_id.is_empty() && live.threads_collapsed() =>
+            {
+                Some(root_id.clone().into())
+            }
+            _ => None,
+        };
+        let post = post.map(|id| LinkedPost { id, root });
         match answer {
             // No channel of that name on the server: a group-message link
             // opens a new group message with its people instead.
@@ -9698,7 +9809,7 @@ impl MainWindow {
                 let profile = live.profile(&user);
                 self.message(&profile, window, cx);
             }
-            Some(LinkAnswer::Channel(channel)) => {
+            Some(LinkAnswer::Channel(channel) | LinkAnswer::Post { channel, .. }) => {
                 use crate::links::Opening;
                 // Opening it shows its team first (#89).
                 // An archived channel a search found opens to read (#965).
@@ -9748,7 +9859,7 @@ impl MainWindow {
     fn open_at(
         &mut self,
         id: SharedString,
-        post: Option<SharedString>,
+        post: Option<LinkedPost>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -9759,7 +9870,7 @@ impl MainWindow {
         }
         self.open_channel(id, window, cx);
         if let Some(post) = post {
-            self.jump_in_channel(post, window, cx);
+            self.jump_to_linked(post, window, cx);
         }
     }
 
@@ -9767,7 +9878,7 @@ impl MainWindow {
         &mut self,
         channel_id: SharedString,
         name: SharedString,
-        post: Option<SharedString>,
+        post: Option<LinkedPost>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -9798,7 +9909,7 @@ impl MainWindow {
             .link_jump
             .take_if(|(channel, _)| selected.as_ref() == Some(channel))
         {
-            self.jump_in_channel(post, window, cx);
+            self.jump_to_linked(post, window, cx);
         }
     }
 
@@ -9948,6 +10059,7 @@ impl MainWindow {
     fn any_dialog_open(&self, cx: &App) -> bool {
         let confirms = [
             &self.leave_team_dialog,
+            &self.secret_dialog,
             &self.link_join,
             &self.burn_dialog,
             &self.mark_all_dialog,
@@ -9977,6 +10089,7 @@ impl MainWindow {
                 cx,
             ))
             .child(self.leave_team_dialog(window, cx))
+            .child(self.banner_secret_dialog(window, cx))
             .child(self.categories.clone())
             .child(self.profile_editor.clone())
             .child(self.security.clone())

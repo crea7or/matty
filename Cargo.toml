@@ -7,7 +7,7 @@ resolver = "3"
 [workspace.package]
 # The version of the next or current release, pre-release suffix included;
 # a release PR bumps it (docs/releasing.md).
-version = "1.4.0"
+version = "1.5.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -17,7 +17,7 @@ publish = false
 # Every shared dependency version lives here. Upstream UI pins are exact and
 # move together; see docs/PINS.md before changing any of them.
 [workspace.dependencies]
-gpuicn = "=0.18.0"
+gpuicn = "=0.18.1"
 gpui-av-player = { git = "https://github.com/karyalabs/gpui-av", rev = "b6a5517255851ffe3f1560f0547cec526cb22b20" }
 gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "x11", "component"] }
 # Compiles matty.exe's icon and version resource (crates/matty/build.rs).
@@ -78,7 +78,7 @@ pulldown-cmark = { version = "0.13", default-features = false }
 markdown = "1"
 insta = "1"
 keyring = "4.2"
-zbus = { version = "5.19", default-features = false, features = ["async-io"] }
+zbus = { version = "6.9", default-features = false, features = ["default-rt", "proxy", "service"] }
 block2 = "0.6"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder", "NSSound"] }
@@ -86,6 +86,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "bitflags", "block2", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter"] }
 
 matty-api = { path = "crates/matty-api" }
+matty-model = { path = "crates/matty-model" }
 matty-store = { path = "crates/matty-store" }
 matty-sync = { path = "crates/matty-sync" }
 matty-markdown = { path = "crates/matty-markdown" }
@@ -120,12 +121,18 @@ gpui_sum_tree = { path = "vendor/gpui/crates/sum_tree" }
 gpui_util = { path = "vendor/gpui/crates/gpui_util" }
 # GPUI Kit's text crate with patches/gpui-base (scripts/prepare-gpui.py).
 gpui-base = { path = "vendor/gpui-base" }
+# The text library on Linux and the web with patches/cosmic-text (the same script).
+cosmic-text = { path = "vendor/cosmic-text" }
+# What finds the font files for it on Linux, with patches/fontdb (the same script).
+fontdb = { path = "vendor/fontdb" }
 # The code highlighter with patches/syntect (the same script).
 syntect = { path = "vendor/syntect" }
 # The regular expressions it runs on, with patches/onig_sys (the same script).
 onig_sys = { path = "vendor/onig_sys" }
 # What GPUI draws with on Linux and the web, with patches/wgpu-hal (the same script).
 wgpu-hal = { path = "vendor/wgpu-hal" }
+# D-Bus on Linux, version 5 only, with patches/zbus (the same script).
+zbus = { path = "vendor/zbus" }
 
 [workspace.lints.rust]
 missing_docs = "warn"
@@ -245,12 +252,13 @@ gpuicn = { opt-level = "s" }
 # The largest crate, and everything waits for it: 16 units build in a third
 # of the time on 4 cores.
 matty-app = { codegen-units = 16 }
-# Matty's own crates that no frame runs through (sync, the API client,
+# Matty's own crates that no frame runs through (sync, the API client, the rules,
 # the store, Markdown parsing, notification rules, updates)
 # are built for size, keeping the download under Cloudflare's 25 MiB
 # file limit as features land (#1846).
 matty-sync = { opt-level = "z" }
 matty-api = { opt-level = "z" }
+matty-model = { opt-level = "z" }
 matty-store = { opt-level = "z" }
 matty-markdown = { opt-level = "z" }
 matty-notify = { opt-level = "z" }

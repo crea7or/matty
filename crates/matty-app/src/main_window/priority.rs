@@ -144,7 +144,10 @@ impl MainWindow {
     ) -> bool {
         if matches!(
             self.connection,
-            super::ConnectionState::Offline | super::ConnectionState::Reconnecting { .. }
+            super::ConnectionState::Offline
+                | super::ConnectionState::Locked
+                | super::ConnectionState::NeedsSecret
+                | super::ConnectionState::Reconnecting { .. }
         ) || self.live.as_ref().is_some_and(|live| live.is_offline())
         {
             self.say_offline(action, cx);

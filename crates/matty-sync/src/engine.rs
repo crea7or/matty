@@ -14,15 +14,17 @@ use matty_api::models::{
 };
 use matty_api::ws::{ConnectionState, WsClient, WsEvent, WsSignal};
 use matty_api::{Client, Fetched, PostsQuery, ServerCapabilities, ThreadQuery, ThreadsQuery};
+use matty_model::acknowledgements::acknowledged;
+use matty_model::search_terms;
+use matty_model::sidebar::UnreadMode;
 use matty_store::evict::{KEEP_POSTS_PER_CHANNEL, evict_to};
 use matty_store::posts::{self, Window};
-use matty_store::sidebar::{self, UnreadMode};
+use matty_store::sidebar;
 use matty_store::{Store, StoreError};
 use rusqlite::Connection as Db;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
-use crate::acknowledgements::acknowledged;
 use crate::catch_up::CatchUps;
 use crate::change::{
     Answered, ChangeSet, CommandError, Connection, DownloadState, ImageSize, POSTS_WINDOW, Picture,
@@ -37,7 +39,7 @@ use crate::presence::StatusBatcher;
 use crate::priority::{Scheduled, ScheduledChange};
 use crate::request::Request;
 use crate::typing::TypingThrottle;
-use crate::{Listing, bookmarks, muted, priority, search_terms};
+use crate::{Listing, bookmarks, muted, priority};
 use matty_store::outbox::{self as queue, Outgoing};
 
 /// Followed threads in a team's Threads list snapshot.
@@ -162,6 +164,14 @@ pub enum Command {
     },
     /// A thread is on screen: publish it now and whenever it changes.
     OpenThread {
+        /// The root post's id.
+        root_id: String,
+    },
+    /// The user is about to open this thread, as when the pointer rests on
+    /// its replies: its newest page is fetched, and
+    /// [`ChangeSet::ThreadReady`](crate::ChangeSet::ThreadReady) brings it.
+    /// Offline, or when the server doesn't answer, nothing comes.
+    PrepareThread {
         /// The root post's id.
         root_id: String,
     },
@@ -434,6 +444,8 @@ pub enum Command {
     /// dragging its row does. The category then sorts by hand;
     /// [`ChangeSet::Sidebar`](crate::ChangeSet::Sidebar) follows.
     PlaceChannel {
+        /// The category the row was dragged from.
+        source_id: String,
         /// The channel.
         channel_id: String,
         /// The category it ends up in.
@@ -727,6 +739,9 @@ pub(crate) struct Dirty {
     pub(crate) channels: BTreeSet<String>,
     /// Thread roots whose thread changed.
     pub(crate) threads: BTreeSet<String>,
+    /// Thread roots whose page came before the thread opened
+    /// ([`Command::PrepareThread`]).
+    pub(crate) prepared: BTreeSet<String>,
     /// Teams whose Threads list changed.
     pub(crate) thread_lists: BTreeSet<String>,
     /// Channels whose outbox changed.
@@ -976,6 +991,8 @@ pub(crate) struct Engine {
     giphy_api: String,
     /// How far back each open thread's replies are loaded (#122).
     thread_pages: HashMap<String, ThreadPages>,
+    /// The threads of [`Command::PrepareThread`], until they open.
+    prepared_threads: HashMap<String, PreparedThread>,
     /// How far each team's Threads list is loaded (#122).
     thread_list_pages: HashMap<String, ListPages>,
     /// The user's scheduled messages (#220).
@@ -1038,6 +1055,7 @@ impl Engine {
             server_faults: HashMap::new(),
             floors: HashMap::new(),
             thread_pages: HashMap::new(),
+            prepared_threads: HashMap::new(),
             thread_list_pages: HashMap::new(),
             scheduled: Scheduled::default(),
         }
@@ -1475,6 +1493,19 @@ impl Engine {
                 Command::OpenThread { root_id } => {
                     self.open_threads.insert(root_id.clone());
                     self.thread_pages.remove(&root_id);
+                    let prepared = self.prepared_threads.remove(&root_id);
+                    let current = prepared.as_ref().is_some_and(|thread| {
+                        thread.asked_at.elapsed() < PREPARED_FOR
+                            && self.session.as_ref().is_some_and(|session| {
+                                session.online && session.catch_ups.gap == thread.gap
+                            })
+                    });
+                    // Its page is here already: the thread starts from it.
+                    let pages = prepared.and_then(|thread| thread.pages);
+                    let fetched = current && pages.is_some();
+                    if let Some(pages) = pages {
+                        self.thread_pages.insert(root_id.clone(), pages);
+                    }
                     dirty.threads.insert(root_id.clone());
                     if let Some(root) = posts::post(&tx, &root_id)? {
                         if let Some(stats) = self.early_stats.remove(&root.channel_id) {
@@ -1482,7 +1513,26 @@ impl Engine {
                         }
                         dirty.catch_up.insert(root.channel_id);
                     }
-                    threads_to_fetch.push((root_id, None));
+                    if !fetched {
+                        threads_to_fetch.push((root_id, None));
+                    }
+                }
+                Command::PrepareThread { root_id } => {
+                    if !self.open_threads.contains(&root_id)
+                        && let Some(session) = &self.session
+                        && !session.user_id.is_empty()
+                    {
+                        if self.prepared_threads.len() >= PREPARED_THREADS {
+                            self.prepared_threads.clear();
+                        }
+                        let thread = PreparedThread {
+                            gap: session.catch_ups.gap,
+                            asked_at: Instant::now(),
+                            pages: None,
+                        };
+                        self.prepared_threads.insert(root_id.clone(), thread);
+                        threads_to_fetch.push((root_id, None));
+                    }
                 }
                 Command::CloseThread { root_id } => {
                     self.open_threads.remove(&root_id);
@@ -1979,7 +2029,8 @@ impl Engine {
                         // An unread conversation shows although closed, so
                         // closing one reads it.
                         if let Some(member) = sidebar::channel_member(&tx, &channel_id, me)?
-                            && sidebar::unreads(&channel, &member, unread_mode(&tx)).is_unread()
+                            && matty_model::sidebar::unreads(&channel, &member, unread_mode(&tx))
+                                .is_unread()
                         {
                             sidebar::mark_viewed(&tx, &channel_id, me, posts::now_ms(), None)?;
                             dirty.unreads = true;
@@ -2169,15 +2220,27 @@ impl Engine {
                     }
                 }
                 Command::PlaceChannel {
+                    source_id,
                     channel_id,
                     category_id,
                     index,
                 } => {
-                    if let Some(mut category) = sidebar::category(&tx, &category_id)?
-                        && place(&mut category.channel_ids, channel_id, index)
-                    {
-                        category.sorting = "manual".into();
-                        writes.push(category_write(self.me.as_deref(), category));
+                    if let Some(mut target) = sidebar::category(&tx, &category_id)? {
+                        let team_id = target.team_id.clone();
+                        if place(&mut target.channel_ids, channel_id.clone(), index) {
+                            target.sorting = "manual".into();
+                            writes.push(category_write(self.me.as_deref(), target));
+                        }
+                        // The server can leave a row dropped into Favorites in
+                        // its folder too, even if it already sits at `index`.
+                        if source_id != category_id
+                            && let Some(mut source) = sidebar::category(&tx, &source_id)?
+                            && source.team_id == team_id
+                            && source.channel_ids.contains(&channel_id)
+                        {
+                            source.channel_ids.retain(|id| id != &channel_id);
+                            writes.push(category_write(self.me.as_deref(), source));
+                        }
                     }
                 }
                 Command::DeleteCategory { category_id } => {
@@ -2715,6 +2778,17 @@ impl Engine {
                 }
             }
         };
+        // The thread a reply to jump to belongs to, where the store knows it.
+        let known_root = match &page {
+            Page::Around(post_id) if roots_only => posts::post(self.store.conn(), post_id)
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%error, "could not read a stored post");
+                    None
+                })
+                .map(|post| post.root_id)
+                .filter(|root_id| !root_id.is_empty()),
+            _ => None,
+        };
         history.loading = true;
         let client = session.client.clone();
         let results = self.loaded.clone();
@@ -2722,32 +2796,13 @@ impl Engine {
             let page_of = |query: PostsQuery| query.collapsed_threads(roots_only);
             let message = match (page, edge) {
                 (Page::Around(post_id), _) => {
-                    let around = async {
-                        let mut post = client.get_post(&post_id).await?;
-                        let reply = Some((post_id, post.root_id.clone()))
-                            .filter(|(_, root_id)| !root_id.is_empty());
-                        if roots_only && !post.root_id.is_empty() {
-                            post = client.get_post(&post.root_id).await?;
-                        }
-                        let before = client
-                            .channel_posts(
-                                &channel_id,
-                                &page_of(PostsQuery::before(post.id.clone(), HISTORY_PAGE)),
-                            )
-                            .await?;
-                        let after = client
-                            .channel_posts(
-                                &channel_id,
-                                &page_of(PostsQuery::after(post.id.clone(), HISTORY_PAGE)),
-                            )
-                            .await?;
-                        Ok::<_, matty_api::ApiError>(Box::new(crate::load::Around {
-                            reply,
-                            post,
-                            before,
-                            after,
-                        }))
-                    }
+                    let around = crate::load::posts_around(
+                        &client,
+                        &channel_id,
+                        post_id,
+                        known_root,
+                        roots_only,
+                    )
                     .await
                     .inspect_err(|error| {
                         tracing::warn!(%error, channel_id, "could not load the posts around a post");
@@ -4051,6 +4106,7 @@ impl Engine {
             } => {
                 self.fetching.remove(&format!("thread/{root_id}"));
                 let open = self.open_threads.contains(&root_id);
+                let prepared = !open && self.prepared_threads.contains_key(&root_id);
                 if gone && open {
                     self.thread_pages
                         .entry(root_id.clone())
@@ -4061,6 +4117,7 @@ impl Engine {
                 let Some(list) = list else {
                     // A failed first page leaves the cached thread as it
                     // is; with none cached, or for an older page, Retry shows.
+                    self.prepared_threads.remove(&root_id);
                     let nothing = open
                         && !older
                         && !gone
@@ -4076,8 +4133,13 @@ impl Engine {
                     }
                     return Ok(());
                 };
-                if open {
-                    let pages = self.thread_pages.entry(root_id.clone()).or_default();
+                let pages = if open {
+                    Some(self.thread_pages.entry(root_id.clone()).or_default())
+                } else {
+                    let thread = self.prepared_threads.get_mut(&root_id);
+                    thread.map(|thread| thread.pages.get_or_insert_default())
+                };
+                if let Some(pages) = pages {
                     pages.loading = false;
                     pages.failed = false;
                     pages.at_start = !list.has_next;
@@ -4095,6 +4157,9 @@ impl Engine {
                     }
                     dirty.threads.insert(root_id.clone());
                 }
+                if prepared {
+                    dirty.prepared.insert(root_id.clone());
+                }
                 if !list.posts.is_empty() {
                     let tx = self.store.write()?;
                     let fetched: Vec<_> = list.posts.into_values().collect();
@@ -4104,9 +4169,10 @@ impl Engine {
                     // Its reply box says when guests read the channel,
                     // whose counts come only when it opens (#1812).
                     let channel_id = &fetched[0].channel_id;
-                    if open && let Some(stats) = self.early_stats.remove(channel_id) {
+                    let shown = open || prepared;
+                    if shown && let Some(stats) = self.early_stats.remove(channel_id) {
                         dirty.direct.push(ChangeSet::Stats(stats));
-                    } else if open
+                    } else if shown
                         && !self.member_counts.contains_key(channel_id)
                         && let Some(session) = &self.session
                     {
@@ -5084,10 +5150,15 @@ impl Engine {
         }
         changes.extend(loaded);
         for root_id in dirty.threads {
-            if !self.open_threads.contains(&root_id) {
+            let open = self.open_threads.contains(&root_id);
+            let pages = if open {
+                self.thread_pages.get(&root_id)
+            } else if dirty.prepared.contains(&root_id) {
+                let thread = self.prepared_threads.get(&root_id);
+                thread.and_then(|thread| thread.pages.as_ref())
+            } else {
                 continue;
-            }
-            let pages = self.thread_pages.get(&root_id);
+            };
             match posts::thread(conn, &root_id) {
                 Ok(mut thread) => {
                     if thread.first().is_none_or(|first| first.id != root_id) {
@@ -5120,6 +5191,16 @@ impl Engine {
                         thread.retain(|post| {
                             post.id == root_id || (post.create_at, &post.id) >= (*at, id)
                         });
+                    }
+                    if !open {
+                        if !thread.is_empty() {
+                            changes.push(ChangeSet::ThreadReady {
+                                root_id,
+                                posts: Arc::from(thread),
+                                older: older.is_some(),
+                            });
+                        }
+                        continue;
                     }
                     let tells = older.is_some() || thread.is_empty();
                     changes.push(ChangeSet::Thread {
@@ -5272,6 +5353,7 @@ impl Engine {
                 | ChangeSet::Peeked { posts, .. }
                 | ChangeSet::ReplyRoots { roots: posts, .. }
                 | ChangeSet::Thread { posts, .. }
+                | ChangeSet::ThreadReady { posts, .. }
                 | ChangeSet::Previews(posts)
                 | ChangeSet::Listing { posts, .. } => {
                     ids.extend(posts.iter().map(|post| post.user_id.clone()));
@@ -5626,7 +5708,7 @@ fn cached_listing(conn: &Db, listing: Listing) -> Result<ChangeSet, StoreError> 
                     _ => words.push(part),
                 }
             }
-            crate::search_terms::mentioning(
+            mentioning(
                 conn,
                 team_id,
                 &words,
@@ -6113,8 +6195,10 @@ fn cached_link(db: &Db, query: &crate::LinkQuery) -> Result<Option<crate::LinkAn
     use crate::{LinkAnswer, LinkQuery};
     Ok(match query {
         LinkQuery::Post { post_id } => match posts::post(db, post_id)? {
-            Some(post) => sidebar::channel(db, &post.channel_id)?
-                .map(|channel| LinkAnswer::Channel(Arc::new(channel))),
+            Some(post) => sidebar::channel(db, &post.channel_id)?.map(|channel| LinkAnswer::Post {
+                channel: Arc::new(channel),
+                root_id: post.root_id,
+            }),
             None => None,
         },
         LinkQuery::Channel { team_id, name } => sidebar::channel_by_name(db, team_id, name)?
@@ -6218,7 +6302,7 @@ fn image_key(file_id: &str, size: ImageSize) -> String {
 }
 
 /// Posts per page of history (PLAN §4.2).
-const HISTORY_PAGE: u32 = 60;
+pub(crate) const HISTORY_PAGE: u32 = 60;
 
 /// The most posts an open channel's snapshot holds, about ten pages around
 /// the reader (#786): enough to scroll through, few enough that a long
@@ -6230,6 +6314,25 @@ const THREAD_PAGE: u32 = 50;
 
 /// Followed threads per page of the Threads list (#122).
 const THREADS_PAGE: u32 = 25;
+
+/// How many threads [`Command::PrepareThread`] keeps before it forgets them
+/// all: a thread that then opens asks for its page again.
+const PREPARED_THREADS: usize = 64;
+
+/// How long an open thread does without asking again for the page that
+/// [`Command::PrepareThread`] fetched. The socket's events keep the page
+/// current meanwhile.
+const PREPARED_FOR: Duration = Duration::from_secs(60);
+
+/// A thread of [`Command::PrepareThread`].
+struct PreparedThread {
+    /// [`CatchUps::gap`] when its page was asked for: events missed since
+    /// are not in it.
+    gap: u64,
+    asked_at: Instant,
+    /// Once the page came.
+    pages: Option<ThreadPages>,
+}
 
 /// How far back an open thread's replies are loaded.
 #[derive(Debug, Default)]
@@ -6698,6 +6801,24 @@ fn peek_posts(conn: &Db, channel_id: &str) -> Result<Vec<Post>, StoreError> {
     posts::posts_window(conn, channel_id, Window::Latest, PEEK_POSTS, roots_only)
 }
 
+/// Cached posts in `team_id`'s channels and in direct and group messages
+/// that hold any of `terms`, read as the notifications read them, newest
+/// first: Recent mentions offline.
+fn mentioning(
+    conn: &Db,
+    team_id: &str,
+    terms: &[&str],
+    skip: usize,
+    limit: usize,
+) -> Result<Vec<Post>, StoreError> {
+    posts::find(conn, Some(team_id), skip, limit, |post| {
+        let message = matty_notify::mention::without_code(post.message);
+        terms
+            .iter()
+            .any(|term| matty_notify::mention::has_word(&message, term))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6885,6 +7006,53 @@ mod tests {
         };
         engine.write_loaded(thread, &mut dirty).unwrap();
         assert_eq!(guests(&dirty), Some(2));
+    }
+
+    /// A thread fetched before it opens is not asked for again when it
+    /// does, unless events were missed in between, and pages on from there.
+    #[tokio::test]
+    async fn a_prepared_thread_opens_on_the_page_it_has() {
+        let post = |id: &str, root: &str, at| Post {
+            id: id.into(),
+            channel_id: "c1".into(),
+            root_id: root.into(),
+            create_at: at,
+            ..Post::default()
+        };
+        let root_id = || "root".to_owned();
+        for missed in [false, true] {
+            let mut engine = connecting();
+            let session = engine.session.as_mut().unwrap();
+            session.user_id = "me".into();
+            session.online = true;
+            // Cached from before, with a gap after it.
+            posts::insert_posts(engine.store.conn(), &[post("old", "root", 2)]).unwrap();
+
+            send(&mut engine, [Command::PrepareThread { root_id: root_id() }]);
+            assert!(engine.fetching.contains("thread/root"));
+            let mut dirty = Dirty::default();
+            let page = [post("root", "", 1), post("new", "root", 9)];
+            let answer = Loaded::Thread {
+                root_id: root_id(),
+                posts: Some(matty_api::models::PostList {
+                    posts: page.map(|post| (post.id.clone(), post)).into(),
+                    has_next: true,
+                    ..Default::default()
+                }),
+                older: false,
+                gone: false,
+            };
+            engine.write_loaded(answer, &mut dirty).unwrap();
+            assert!(dirty.prepared.contains("root"));
+
+            if missed {
+                engine.session.as_mut().unwrap().catch_ups.missed();
+            }
+            send(&mut engine, [Command::OpenThread { root_id: root_id() }]);
+            assert_eq!(engine.fetching.contains("thread/root"), missed);
+            let floor = engine.thread_pages["root"].floor.clone();
+            assert_eq!(floor, Some((9, "new".into())));
+        }
     }
 
     /// A muted channel's unread posts, fetched to count its mentions, can

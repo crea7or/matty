@@ -1,11 +1,12 @@
 //! What to suggest for the word being typed, and what to ask before a message
-//! that notifies many people. The rules are `matty_sync::mentions`.
+//! that notifies many people. The rules are `matty_model::mentions`.
 
 use std::collections::HashSet;
 
 use matty_api::models::User;
-use matty_sync::mentions::{self, ASK_ABOVE, CHANNEL_WIDE, PeopleAsk, PersistentAsk, Word};
-use matty_sync::{Command, Request, outgoing};
+use matty_model::mentions::{self, ASK_ABOVE, CHANNEL_WIDE, PeopleAsk, PersistentAsk, Word};
+use matty_model::{emoji, outgoing};
+use matty_sync::{Command, Request};
 
 use super::{Session, State, lock};
 use crate::api::rows::{CoreEvent, SendPriority};
@@ -521,7 +522,7 @@ impl State {
 
     fn emoji_suggestions(&self, query: &str) -> Vec<Suggestion> {
         let custom = self.custom_emoji.values().map(String::as_str);
-        let names = text::emoji_names().iter().map(Vec::as_slice);
+        let names = emoji::entries().iter().map(|entry| entry.names.as_slice());
         mentions::matching_emoji(query, LIMIT, std::iter::empty(), names, custom)
             .into_iter()
             .map(|name| {

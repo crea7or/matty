@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_web_auth_2/flutter_web_auth_2.dart';
@@ -31,17 +32,39 @@ class const ServerScreen({
 
 class _ServerScreenState extends State<ServerScreen> with _Asks {
   late final _address = TextEditingController(text: widget.again?.info.address);
+  late final _secret = TextEditingController(text: widget.again?.info.secret);
+
+  final _secretFocus = FocusNode();
+
+  /// A proxy in front of the server at [_address] wants a secret.
+  bool _guarded = false;
+
+  /// It did not take the one it was sent.
+  bool _wrong = false;
 
   @override
   void dispose() {
     _address.dispose();
+    _secret.dispose();
+    _secretFocus.dispose();
     super.dispose();
   }
 
   Future<void> _continue() => ask(() async {
-    final answer = await rust.checkServer(address: _address.text);
+    final secret = _secret.text.trim();
+    _wrong = false;
+    final answer = await rust.checkServer(address: _address.text, secret: secret);
     if (!mounted) return;
     switch (answer) {
+      case rust.ServerAnswer_NeedsSecret():
+        _wrong = _guarded || secret.isNotEmpty;
+        problem = switch (secret) {
+          _ when !_wrong => null,
+          '' => 'Enter the secret.',
+          _ => _wrongSecret,
+        };
+        _guarded = true;
+        _secretFocus.requestFocus();
       case rust.ServerAnswer_Found(:final server):
         _push(context, SignInScreen(server));
       case rust.ServerAnswer_Failed(:final message):
@@ -65,13 +88,35 @@ class _ServerScreenState extends State<ServerScreen> with _Asks {
           label: 'Server address',
           hint: 'chat.example.com',
           controller: _address,
-          problem: problem,
+          problem: _wrong ? null : problem,
           autofocus: true,
           keyboard: .url,
           autofill: const [AutofillHints.url],
           action: .go,
           onSubmitted: _continue,
+          // A secret is only for the server that asked for it.
+          onChanged: (_) {
+            _secret.clear();
+            if (!_guarded) return;
+            setState(() {
+              _guarded = _wrong = false;
+              problem = null;
+            });
+          },
         ),
+        if (_guarded)
+          LabeledField(
+            label: 'Authentication secret',
+            controller: _secret,
+            problem: _wrong ? problem : null,
+            note: _wrong
+                ? null
+                : 'This server only lets apps in with a secret. Your administrator has it.',
+            hidden: true,
+            focus: _secretFocus,
+            action: .go,
+            onSubmitted: _continue,
+          ),
         _Buttons([
           MainButton('Continue', busy: busy, onPressed: _continue),
           if (!widget.adding && core.accounts.all.isEmpty)
@@ -87,6 +132,60 @@ class _ServerScreenState extends State<ServerScreen> with _Asks {
       ],
     );
   }
+}
+
+const _wrongSecret = 'That secret is not right. Check it, or ask your administrator.';
+
+/// Asks for the new secret of the proxy in front of a [server]. Another
+/// account may open meanwhile, whose server must not get it.
+class const SecretScreen(final rust.AccountInfo server, {super.key}) extends StatefulWidget {
+  @override
+  State<SecretScreen> createState() => _SecretScreenState();
+}
+
+class _SecretScreenState extends State<SecretScreen> with _Asks {
+  final _secret = TextEditingController();
+
+  @override
+  void dispose() {
+    _secret.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() => ask(() async {
+    final address = widget.server.address;
+    final secret = _secret.text.trim();
+    final answer = await rust.checkServer(address: address, secret: secret);
+    if (!mounted) return;
+    switch (answer) {
+      case rust.ServerAnswer_Found():
+        await Core.read(context).changeSecret(address, secret);
+        if (mounted) Navigator.pop(context);
+      case rust.ServerAnswer_NeedsSecret():
+        problem = secret.isEmpty ? 'Enter the secret.' : _wrongSecret;
+      case rust.ServerAnswer_Failed(:final message):
+        problem = message;
+    }
+  });
+
+  @override
+  Widget build(BuildContext context) => _Form(
+    title: 'Enter the new secret',
+    about: widget.server.host,
+    children: [
+      LabeledField(
+        label: 'Authentication secret',
+        controller: _secret,
+        problem: problem,
+        note: problem == null ? 'Your administrator has it.' : null,
+        hidden: true,
+        autofocus: true,
+        action: .go,
+        onSubmitted: _save,
+      ),
+      MainButton('Connect', busy: busy, onPressed: _save),
+    ],
+  );
 }
 
 /// The ways one server lets people sign in.
@@ -568,9 +667,9 @@ class const _Buttons(final List<Widget> buttons) extends StatelessWidget {
       Column(crossAxisAlignment: .stretch, spacing: 4, children: buttons);
 }
 
-/// One step of signing in: the mark, what is asked and a few fields. The mark
-/// is in the same place on all of them. When [arriving], it comes there from
-/// the splash, and the rest appears around it.
+/// One step of signing in: the mark, what is asked and a few fields, in the
+/// middle of the room there is. When [arriving], the mark comes there from the
+/// splash, and the rest appears around it.
 class const _Form({
   required final String title,
   required final String about,
@@ -582,7 +681,7 @@ class const _Form({
 }
 
 class _FormState extends State<_Form> with SingleTickerProviderStateMixin {
-  static const _bar = 44.0, _above = 16.0;
+  static const _bar = 44.0;
   late final _arrival = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 850),
@@ -619,66 +718,74 @@ class _FormState extends State<_Form> with SingleTickerProviderStateMixin {
     final text = TextTheme.of(context);
     // On its side, a phone has room for a box above the keyboard and no more.
     final low = MediaQuery.heightOf(context) < 500;
+    final media = MediaQuery.of(context);
+    final top = media.viewPadding.top + _bar;
     return Screen(
       appBar: AppBar(toolbarHeight: _bar, title: low ? Text(widget.title) : null),
-      body: Align(
-        alignment: .topCenter,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 480),
-          child: AutofillGroup(
-            // The phone offers to keep a password once it was right.
-            onDisposeAction: .cancel,
-            child: ListView(
+      body: AutofillGroup(
+        // The phone offers to keep a password once it was right.
+        onDisposeAction: .cancel,
+        child: LayoutBuilder(
+          builder: (context, room) {
+            // In the middle of the screen, or of what the keyboard leaves of it.
+            final keyboard = media.size.height - top - room.maxHeight;
+            final below = max(16 + MediaQuery.paddingOf(context).bottom, top - keyboard);
+            return SingleChildScrollView(
               // The mark starts further down than the keyboard may leave room.
               clipBehavior: .none,
               keyboardDismissBehavior: .onDrag,
-              padding: .fromLTRB(
-                24,
-                low ? 0 : _above,
-                24,
-                16 + MediaQuery.paddingOf(context).bottom,
-              ),
-              children: [
-                if (!low) ...[
-                  ArrivingMark(
-                    arriving: _move,
-                    top: MediaQuery.viewPaddingOf(context).top + _bar + _above,
-                  ),
-                  const SizedBox(height: 12),
-                ],
-                FadeTransition(
-                  // What is typed in stays so when the phone is turned.
-                  key: const ValueKey('fields'),
-                  opacity: _appear,
+              physics: const AlwaysScrollableScrollPhysics(),
+              child: Container(
+                constraints: BoxConstraints(minHeight: room.maxHeight),
+                padding: .fromLTRB(24, 0, 24, below),
+                alignment: .center,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 480 - 2 * 24),
                   child: Column(
+                    mainAxisSize: .min,
                     crossAxisAlignment: .stretch,
-                    spacing: 16,
                     children: [
-                      if (!low)
-                        Column(
-                          key: const ValueKey('title'),
-                          spacing: 4,
+                      if (!low) ...[ArrivingMark(arriving: _move), const SizedBox(height: 12)],
+                      FadeTransition(
+                        // What is typed in stays so when the phone is turned.
+                        key: const ValueKey('fields'),
+                        opacity: _appear,
+                        child: Column(
+                          crossAxisAlignment: .stretch,
+                          spacing: 16,
                           children: [
-                            Semantics(
-                              header: true,
-                              child: Text(widget.title, textAlign: .center, style: text.titleLarge),
-                            ),
-                            Text(
-                              widget.about,
-                              textAlign: .center,
-                              style: text.bodyMedium!.copyWith(
-                                color: ColorScheme.of(context).onSurfaceVariant,
+                            if (!low)
+                              Column(
+                                key: const ValueKey('title'),
+                                spacing: 4,
+                                children: [
+                                  Semantics(
+                                    header: true,
+                                    child: Text(
+                                      widget.title,
+                                      textAlign: .center,
+                                      style: text.titleLarge,
+                                    ),
+                                  ),
+                                  Text(
+                                    widget.about,
+                                    textAlign: .center,
+                                    style: text.bodyMedium!.copyWith(
+                                      color: ColorScheme.of(context).onSurfaceVariant,
+                                    ),
+                                  ),
+                                ],
                               ),
-                            ),
+                            ...widget.children,
                           ],
                         ),
-                      ...widget.children,
+                      ),
                     ],
                   ),
                 ),
-              ],
-            ),
-          ),
+              ),
+            );
+          },
         ),
       ),
     );

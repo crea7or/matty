@@ -8,10 +8,10 @@ silently**: a pin change is its own pull request that updates this table.
 | Dependency | Pin | Source of truth | Checked |
 | --- | --- | --- | --- |
 | Rust toolchain | 1.101.0 (`rust-toolchain.toml`; MSRV 1.100) | gpuicn `release-pins.toml` `[rust]` | 2026-12-25, Claude for Arya |
-| gpuicn | `=0.18.0` (tag `v0.18.0`), crate mode, `syntect` on native | crates.io `gpuicn` | 2026-12-25, release automation |
+| gpuicn | `=0.18.1` (tag `v0.18.1`), crate mode, `syntect` on native | crates.io `gpuicn` | 2026-12-27, release automation |
 | GPUI Kit | `gpui-kit =1.1.0` (`69b14e8`), features `gpui-pre` (Kit's name for "use GPUI"; it pulls the official crates), `x11` and `component` | gpuicn `release-pins.toml` `[gpui_kit]` | 2026-12-21, Claude for Arya |
 | GPUI runtime | `gpui_platform =0.3.0` (official GPUI, zed-industries/gpui tag `v0.3.0`, `531fd5d`) | gpuicn `release-pins.toml` `[gpui]` | 2026-12-16, Claude for Arya |
-| GPUI patches | Upstream v0.3.0 with Matty’s thirty-two local patches | [Pinned commit, order and expected tree](../patches/gpui/series.json) | 2026-12-25, Claude for Arya |
+| GPUI patches | Upstream v0.3.0 with Matty’s thirty-six local patches | [Pinned commit, order and expected tree](../patches/gpui/series.json) | 2026-12-25, Claude for Arya |
 | GPUI Kit patches | `gpui-base` 1.1.0 from crates.io with Matty's local patches (no break right after a link's `https://`, #2151; dragging text into and out of a selection; a box saying that its text may be moved; text drawn for the first time redraws the whole window to learn the selection order only while a selection runs across texts; a wrapped line's row widths read from the glyphs at its wraps; opening or closing a dialog redraws only the view it is in; a scrollbar fades without the view around it being drawn again) | [patches/gpui-base](../patches/gpui-base) and the checksum in `scripts/prepare-gpui.py` | 2026-12-25, Claude for Arya |
 | Desktop media | `gpui-av-player` 0.1.0 at `b6a5517` | [gpui-av pin](https://github.com/karyalabs/gpui-av/commit/b6a5517255851ffe3f1560f0547cec526cb22b20) | 2026-12-27, Matty Time |
 | gpui-icons | `=0.11.0` (Lucide 1.89.0) | gpuicn `release-pins.toml` `[gpui_icons]` | 2026-12-16, Claude for Arya |
@@ -201,6 +201,27 @@ take a newer one, change `rust/Cargo.toml`'s version in blood-pdf, which
 publishes it, and copy the checksum from that release's notes. It builds on
 the same GPUI version as Matty, and `[patch.crates-io]` gives it Matty's copy.
 
+The script also prepares `cosmic-text`, the text library GPUI uses on Linux and
+the web, from `patches/cosmic-text`. `01-skip-fonts-without-the-character.patch`
+is about characters the app's own font lacks. For each word with one, the
+library tried every installed font in turn until one had it, and forgot the
+answer. It now skips the fonts that lack the character and remembers which ones
+have it. The order of the fonts, and so the font each character gets, stays the
+same. `02-weights-without-the-files.patch` goes with the `fontdb` patch below:
+the first text in each weight opened every font file to see which ones can
+change their weight, and `fontdb` now tells. 0.19.0 is its newest release;
+offer the changes upstream before the next one, and drop each patch with the
+release that has it.
+
+`fontdb` lists the fonts for it on Linux, and comes from `patches/fontdb`.
+`01-remember-font-files.patch` is about launch: fontdb opened every font file
+on the computer each time, which takes an old hard disk many seconds right
+after it starts. It now keeps what it read in `~/.cache/fontdb/faces` and opens
+a file again only when it changed. Which files there are is still read from the
+font folders each time, so the list and its order stay the same. The file can
+be deleted at any time. 0.23.0 is the version cosmic-text uses;
+`usvg` brings a newer one, which stays as it is.
+
 The script prepares `syntect`, which colors code blocks, the same way from
 `patches/syntect`. `01-no-endless-loop.patch` ends a loop: on some code, such
 as a comment at the end of a line of JavaScript, the parser went around between
@@ -230,6 +251,20 @@ as an extension, but the shader writer refuses to use them, so the card could
 not be used. Without them GPUI draws as it does with WebGL. 31.0.1 is the newest
 release; offer both upstream before the next one, and drop each with the release
 that has it.
+
+The script prepares `zbus` 5, which talks to D-Bus on Linux, from
+`patches/zbus`. `01-ignore-unknown-header-fields.patch` fixes RUSTSEC-2026-0724:
+one message with a header field or flag that zbus didn't know ended the
+connection, and with it notifications, the tray icon, idle status and the
+keyring until Matty was started again. zbus 6.9.0 has the fix, but there is no
+zbus 5 release with it, and accesskit_unix and atspi (screen readers) still need
+zbus 5. Everything else is on zbus 6: `patches/gpui/36-zbus-6.patch` moves GPUI
+to ashpd 0.14, and on Linux Matty uses `zbus-secret-service-keyring-store` 2 by
+itself, since keyring 4 brings zbus 5. Go back to keyring with a release on
+zbus 6. Drop the zbus patch with a zbus 5 release that has the fix, or when
+nothing needs zbus 5 any more. A
+patch that fixes a published flaw says so in a `Fixes: <advisory>` line, and
+`scripts/ci/security-notices.py` then leaves that flaw out of its list.
 
 ## Changing a pin
 

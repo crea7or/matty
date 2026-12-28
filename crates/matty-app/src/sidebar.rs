@@ -12,9 +12,11 @@ use gpui_kit::{
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     div, px,
 };
+pub use matty_model::choices::ColorTag;
+pub use matty_model::presence::Presence;
+use matty_model::rights::DEFAULT_CHANNEL;
+pub use matty_model::sections::{CategoryKind, Sorting};
 use matty_sync::Command;
-pub use matty_sync::choices::ColorTag;
-pub use matty_sync::sections::{CategoryKind, Sorting};
 
 use crate::menu_commands;
 use crate::style::{
@@ -34,10 +36,6 @@ use crate::ui::{
     theme::{UiTheme, transition_value},
     toggle::{Toggle, ToggleSize},
 };
-
-/// The handle of a team's default channel, Town Square, which nobody
-/// may leave, archive or make private.
-pub const DEFAULT_CHANNEL: &str = "town-square";
 
 /// The hover group of a category header: its + and options show while
 /// the pointer is over it or keyboard focus is on it.
@@ -73,19 +71,6 @@ struct OutOfView {
     count: usize,
     /// The content offset to scroll to so the nearest such row shows.
     target: f32,
-}
-
-/// A user's presence, as Mattermost reports it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Presence {
-    Online,
-    Away,
-    Dnd,
-    #[default]
-    Offline,
-    /// The server's `ooo`: an automatic reply is on (#979). Only the
-    /// server sets it.
-    OutOfOffice,
 }
 
 /// What a sidebar row points at, which decides its icon.
@@ -3492,6 +3477,7 @@ impl SidebarView {
             .map(|other| other.id.clone())
             .collect();
         let index = placed_index(&full, &shown, movement.to.index);
+        let source_id = from.id.to_string();
         let category_id = to.id.clone();
         // The dragged row leaves, and the one its new category may have.
         for group in [movement.from.group, movement.to.group] {
@@ -3506,6 +3492,7 @@ impl SidebarView {
         }
         self.model_changed();
         cx.emit(SidebarEvent::Sync(Command::PlaceChannel {
+            source_id,
             channel_id: channel_id.to_string(),
             category_id: category_id.to_string(),
             index,
