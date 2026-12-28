@@ -575,7 +575,9 @@ machine falls back to Plex, and Settings says so.
   file; clicking a thumbnail opens gpuicn's `lightbox` over the window
   with that post's images only, "1 of 2", the file name and "Author ·
   time" as the caption, zoom, arrows and ←/→, an Open (download) action
-  before Close, and Escape returning focus. A PDF's card opens it over the
+  before Close. Clicking Close or pressing Escape returns focus to the post.
+  The title area drags the window and the toolbar buttons accept clicks.
+  A PDF's card opens it over the
   window the same way (`pdf_viewer.rs`), with a Download button of its own
   on the card: the lightbox's bar and dark around Blood PDF's pages, which
   open at the window's width or 125%, whichever is less, with Find, zoom

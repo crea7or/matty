@@ -25,6 +25,9 @@ reads `ui::button::Button` and so on. A component is ejected (`gpuicn eject
 <name>`) only to fix a bug that is also reported upstream; Matty never keeps a
 local substitute for a gpuicn component.
 
+The lightbox patch in patches/gpuicn keeps Windows toolbar buttons out of the
+native caption hitbox until the fix is available upstream.
+
 Import GPUI types through `gpui_kit` so Matty and gpuicn share one set of GPUI
 types.
 
