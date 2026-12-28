@@ -3933,8 +3933,6 @@ dependencies = [
 [[package]]
 name = "gpuicn"
 version = "0.18.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "246513d0c3090c820338998a5d75263dfa8598a92976950cfd589e7be9daa132"
 dependencies = [
  "gpui-icons",
  "gpui-kit",

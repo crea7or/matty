@@ -121,6 +121,8 @@ gpui_sum_tree = { path = "vendor/gpui/crates/sum_tree" }
 gpui_util = { path = "vendor/gpui/crates/gpui_util" }
 # GPUI Kit's text crate with patches/gpui-base (scripts/prepare-gpui.py).
 gpui-base = { path = "vendor/gpui-base" }
+# The lightbox toolbar fix in patches/gpuicn (the same script).
+gpuicn = { path = "vendor/gpuicn" }
 # The text library on Linux and the web with patches/cosmic-text (the same script).
 cosmic-text = { path = "vendor/cosmic-text" }
 # What finds the font files for it on Linux, with patches/fontdb (the same script).

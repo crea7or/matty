@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Materialize Matty's pinned GPUI in one shallow fetch, and the crates.io
-crates Matty patches (gpui-base, cosmic-text, fontdb, syntect, onig_sys,
+crates Matty patches (gpui-base, gpuicn, cosmic-text, fontdb, syntect, onig_sys,
 wgpu-hal and zbus), and unpack Blood PDF, which shows PDFs. Warm runs work
 offline."""
 import hashlib
@@ -33,6 +33,9 @@ CRATES = {
     },
     "gpui-base": {
         "1.1.0": "3de2f30a2c48143ede7656e7aab45684e39734f2f9eb087f4df2c71ac520c594",
+    },
+    "gpuicn": {
+        "0.18.1": "246513d0c3090c820338998a5d75263dfa8598a92976950cfd589e7be9daa132",
     },
     "onig_sys": {
         "69.9.3": "1e68317604e77e53b85896388e1a803c1d21b74c899ec9e5e1112db90735edd7",
